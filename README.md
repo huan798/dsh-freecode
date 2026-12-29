@@ -56,7 +56,7 @@ DSH Client 插件 (client.js)                DSH Host 插件 (index.js)
 
 - `node --test`：**18 项全部通过**（DPoP、登录状态机、网关、Host 插件接线、Desktop relay 解析与 mock；mock 已加入与线上一致的 `desktop_client_required` 门槛校验）。
 - 纯无头 Host 插件全链路实测（`freecode-research/live-headless-test.mjs`，**不存在的 Desktop 配置路径**，真实 `api.freecode.sh`）：
-  - `status`：`status=signed_in`、账号 `毛明欢`、`models=[free: DeepSeek 4.1 Flash 12-14]`、`modelsSource=account`、`desktop.connected=false`。
+  - `status`：`status=signed_in`（账号名已脱敏）、`models=[free: DeepSeek 4.1 Flash 12-14]`、`modelsSource=account`、`desktop.connected=false`。
   - 注册的提供商：`freecode`，`baseURL=http://127.0.0.1:52700`，`models=[{id:'free', name:'DeepSeek 4.1 Flash 12-14', contextWindow:200000, maxTokens:32768, input:['text']}]`。
   - 经插件网关 `POST /v1/messages`（`model: free`，`stream: true`）→ `200 text/event-stream`，SSE 事件 `message_start, content_block_start, content_block_delta ×2, content_block_stop, message_delta, message_stop`，正文「**2。**」。
 - 直连 API 头组合矩阵（真实账号，2026-12-29）：
