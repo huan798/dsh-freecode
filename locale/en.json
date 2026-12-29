@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Freecode",
-    "description": "Detects a signed-in Freecode Desktop, reads the account's funded models (free, muse-ember, ...), registers them as the DSH provider \"freecode\", and forwards inference through a local gateway to the Desktop relay.",
+    "description": "Signs in to a freecode account inside DSH, reads the account's funded models, registers them as the DSH provider \"freecode\", and forwards inference through a local gateway directly to freecode's inference API. No Freecode Desktop app is required; a signed-in Desktop is used as a fallback when present.",
     "detail": "docs/DETAIL.md"
   }
 }

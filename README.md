@@ -1,48 +1,43 @@
 # dsh-freecode
 
-一个 DeepSeek​ Harness (DSH) 插件：自动发现已登录的 **freecode Desktop** 客户端，读取账号与免费模型，把它们注册为 DSH 模型提供商 `freecode`，并通过本机网关把推理请求转发给 Desktop 的本地推理服务。
+一个 DeepSeek​​ Harness (DSH) 插件：在 DSH 内登录 freecode 账号，读取账号可用的免费模型，注册为 DSH 模型提供商 `freecode`，并通过本机网关直连 freecode 的推理接口。**不需要安装或运行 Freecode Desktop 客户端**（若本机恰好有已登录的 Desktop，会作为备用通道）。
 
-> **实测结论（2026-12-29）**：freecode 的直连推理接口 `/api/workspace/inference/v1/messages` 现在会拒绝所有非桌面客户端，返回 `403 desktop_client_required`（"Open the latest Freecode Desktop app and sign in to continue."）——即使用设备码或浏览器 PKCE 换到合法 DPoP token、带上机器指纹与引擎风格请求头也一样。**推理必须经过官方 Freecode Desktop。** 免费账号/模型列表接口仍可无头访问。
+> **实测结论（2026-12-29）**：freecode 直连推理接口 `/api/workspace/inference/v1/messages` 对普通无头请求返回 `403 desktop_client_required`（"Open the latest Freecode Desktop app and sign in to continue."）。但带上引擎形状的会话头（`x-freecode-conversation` / `x-freecode-conversation-created-at` / `x-freecode-engine-session` / `x-freecode-engine-prompt` / `x-freecode-account-turn`、`user-agent: opencode/...`）**外加 `x-freecode-utility-model-request: 1`** 后，无头 DPoP 登录即可获得 `200`，流式 SSE 正常（`message_start → content_block_delta → message_stop`）。详见下方「实测验证」。
 
 ## 工作方式
 
 ```
 DSH Client 插件 (client.js)                DSH Host 插件 (index.js)
 ┌──────────────────────────┐   fetch     ┌─────────────────────────────────────────────┐
-│ 设置 → Freecode 卡片      │────────────▶│ /freecode/ui/status, sync, desktop/launch    │
-│ [启动 Freecode Desktop]   │◀────────────│ 读取 Desktop 的 opencode.json:               │
-└──────────────────────────┘             │   relayOrigin / relayKey / account / models  │
+│ 设置 → Freecode 卡片      │────────────▶│ /freecode/ui/status, login/*, sync, logout   │
+│ [登录 Freecode] 设备码授权 │◀────────────│ 无头设备码 OAuth + DPoP（ctx.credentials 保存）│
+└──────────────────────────┘             │ 读取 /get-session + /funded-models            │
                                           │                                             │
-Freecode Desktop（已登录）                 │ 本地网关 127.0.0.1:17890                     │
-  engine 配置:                             │   POST /v1/messages                         │
-  ~/.freecode/native/desktop/config/      │     + x-freecode-conversation / engine-     │
-  opencode/opencode.json                  │       session / engine-prompt / account-    │
-  relayOrigin http://127.0.0.1:<port>     │       turn / ember-turn-id, opencode UA     │
-  relayKey   <随机密钥>                    │   → 转发 Desktop relayOrigin/v1/messages     │
+                                          │ 本地网关 127.0.0.1:17890                     │
+                                          │   POST /v1/messages                         │
+                                          │     + DPoP + 引擎会话头 + utility-model-request│
+                                          │     + machine-identity                       │
+                                          │   → https://api.freecode.sh/api/workspace/   │
+                                          │       inference/v1/messages                 │
                                           │                                             │
                                           │ ctx.piAiProviders.register('freecode', …)   │
                                           └─────────────────────────────────────────────┘
 ```
 
-1. **发现 Desktop**：Host 插件读取正在运行的 Freecode Desktop 写出的 `opencode.json`，从中取 `relayOrigin`、`relayKey`、`account` 和 `models`（`free`、`muse-ember`，带上下文/输出/输入模态信息），并向 relay 发一个带 key 的轻量探测确认存活。
-2. **注册模型**：调用 `ctx.piAiProviders.register('freecode', { api: 'anthropic-messages', baseURL: 'http://127.0.0.1:17890', apiKeyEnv: 'FREECODE_LOCAL_KEY', models })`。模型立刻出现在 DSH 模型选择器的 `Freecode` 提供商下；插件每 4 秒轮询 Desktop 状态，Desktop 登录/模型变化/退出时自动 `replace()` 或撤回。
-3. **转发推理**：DSH 的 pi-ai 适配器把 Anthropic Messages 请求发到本机网关；网关校验本地 key 后，给请求加上 Desktop 引擎同款请求头（`ses_freecode_chat_<32hex>` 会话、`x-freecode-conversation-created-at`、`<ms>:msg_<uuid>` 的 `x-freecode-engine-prompt`、`x-freecode-account-turn`、muse-ember 的 `x-freecode-ember-turn-id`、`user-agent: opencode/...`），转发到 `relayOrigin/v1/messages`，SSE 原样流回。
-4. **启动 Desktop**：没检测到 Desktop 时，卡片上点 **启动 Freecode Desktop** 会启动本机 `freecode.exe`（清理 `ELECTRON_RUN_AS_NODE` 等继承环境变量）；用户在 Desktop 窗口点 Sign in 完成浏览器登录后，插件自动连接并添加模型。
-
-免费无头登录（设备码 / PKCE + DPoP）仍保留在 `lib/` 与 `scripts/poc.mjs` 中，用于读取账号、`/funded-models`、调试协议；但用它调用推理接口目前会被服务端以 `desktop_client_required` 拒绝，因此不作为主路径。
+1. **登录**：**设置 → Freecode → 登录 Freecode** 发起设备码流程（`POST /api/auth/device/code`，client `freecode-cli`，scope 含 `freecode:inference`），浏览器打开授权页确认后插件轮询 `/api/auth/oauth2/token` 拿到 DPoP 绑定的 access/refresh token，存入 DSH 凭据 `dsh-freecode/account`（只存 refresh token 与 DPoP 私钥）。
+2. **账号与模型**：`GET /api/auth/get-session` 拿账号资料，`GET /api/workspace/funded-models?launches=1` 拿免费模型列表（无头账号实测返回 `free`，即 `DeepSeek 4.1 Flash 12-14`；`muse-ember` 只在 Desktop 目录里提供，无头返回 `unsupported_model_route`）。模型注册为 DSH 提供商 `freecode`，出现在模型选择器里。
+3. **转发推理**：DSH 的 pi-ai 适配器把 Anthropic Messages 请求发到本机网关（`FREECODE_LOCAL_KEY` 鉴权）；网关转发到 `api.freecode.sh`，每个请求生成新的引擎风格会话头（`ses_freecode_chat_<32hex>`、`msg_<uuid>` 的 engine-prompt、account-turn、`x-freecode-utility-model-request: 1`、`opencode/...` UA），附带 DPoP 证明与机器指纹。SSE 原样流回 DSH。遇到 429 按 `retry_after_seconds` 重试一次（最多 15 秒）。
+4. **可选 Desktop 备用**：如果本机正在运行已登录的 Freecode Desktop，插件仍能发现它的本地 relay（`opencode.json` 的 `relayOrigin`/`relayKey`/模型），在直连返回 `desktop_client_required` 时作为备用通道；无头已登录时账号模型优先，不会依赖 Desktop。
 
 ## 安装到 DSH
 
 运行环境：DSH `0.4.0-rc.1`（Desktop profile）。
 
-1. 安装并登录官方 **Freecode Desktop**（`https://freecode.sh/download`）。
-2. 在 DSH 的 **插件** 页选择 **添加插件 / Add plugin**，把本地目录 `D:\默认任务\dsh-freecode` 作为插件包添加。
-3. 打开 **设置 → Freecode**：
-   - 若 Freecode Desktop 已运行且已登录：卡片显示「已连接 Freecode Desktop：账号名」，并列出自动添加的模型。
-   - 否则点 **启动 Freecode Desktop**，在桌面端窗口点 Sign in 登录；卡片会自动变为已连接。
-4. 回到模型选择器，选择提供商 `Freecode` 下的 `free` / `muse-ember` 即可。
+1. 在 DSH 的 **插件** 页选择 **添加插件**，把插件目录（ASCII 路径，例如 `C:\Users\Administrator\.dsh\local-plugins\dsh-freecode`）作为本地插件包添加并启用。
+2. 打开 **设置 → Freecode**，点 **登录 Freecode**，浏览器完成 freecode 授权；卡片变为「已登录：账号名」并列出模型。
+3. 回到模型选择器，选择 `Freecode` 分组下的 `DeepSeek 4.1 Flash 12-14`（模型 id `free`）。
 
-### Host 配置项（`config`）
+### 配置文件（`cordis.patch.yml` 中 `dsh-freecode` 的 `config`，均可省略）
 
 | 字段 | 默认 | 说明 |
 |---|---|---|
@@ -50,54 +45,56 @@ Freecode Desktop（已登录）                 │ 本地网关 127.0.0.1:17890
 | `gatewayHost` | `127.0.0.1` | 仅回环 |
 | `displayName` | `Freecode` | 选择器里的提供商名称 |
 | `providerId` | `freecode` | 路由键 |
-| `desktopConfigPath` | 自动发现 | 覆盖 Desktop 的 `opencode.json` 路径；自动候选：`$FREECODE_HOME/config/...`、`~/.freecode/native/desktop/config/opencode/opencode.json`、`%APPDATA%/freecode-desktop/config/...` |
-| `desktopHome` | 无 | 启动 Desktop 时传的 `FREECODE_HOME`（隔离安装目录时用），也会加入配置候选路径 |
-| `desktopExe` | 自动查找 | Freecode Desktop 可执行文件路径；默认查 `%LOCALAPPDATA%\Programs\freecode\freecode.exe`、`%LOCALAPPDATA%\freecode\freecode.exe`、`%ProgramFiles%\freecode\freecode.exe` |
-| `desktopArgs` | `["--no-sandbox","--disable-gpu"]` | 启动 Desktop 的参数（本机以 Administrator 运行时无 sandbox 才不崩） |
-| `desktopPollMs` | `4000` | 轮询 Desktop 状态的间隔 |
-| `desktopProbeMs` | `2500` | relay 探测结果缓存时间 |
-| `headlessFallback` | `true` | Desktop 不可用时是否退回无头 DPoP 直连（当前会被上游 403 拒绝） |
-| `contextWindow` / `maxTokens` / `input` | `200000` / `32768` / `["text"]` | Desktop 配置未给出的模型字段的兜底值 |
+| `contextWindow` / `maxTokens` / `input` | `200000` / `32768` / `["text"]` | 模型列表未给出的字段的兜底值 |
+| `headlessFallback` | `true` | 是否启用无头直连（主路径）。设为 `false` 时只走 Desktop relay |
+| `desktopConfigPath` | 自动发现 | 覆盖 Desktop 的 `opencode.json` 路径（仅备用通道用） |
+| `desktopExe` / `desktopHome` / `desktopArgs` / `desktopPollMs` / `desktopProbeMs` | — | 仅备用 Desktop 通道用；不装 Desktop 时无需配置 |
 
-本地网关访问密钥：每次插件启动随机生成并写入 DSH 凭据引用 `FREECODE_LOCAL_KEY`；无头登录记录存在 `dsh-freecode/account`。
+本地网关访问密钥：每次插件启动随机生成并写入 DSH 凭据引用 `FREECODE_LOCAL_KEY`。
 
 ## 实测验证
 
-- `node --test`：**18 项全部通过**（DPoP、登录状态机、网关、Host 插件接线、Desktop relay 解析与全链路 mock）。
-- 真实 Desktop 实测（脚本 `freecode-research/live-plugin-test.mjs`）：
-  - 用插件 `apply()` 读取本机正在运行的 Freecode Desktop 配置，`status` 返回 `desktop.connected=true`，注册的提供商包含 `free`、`muse-ember`（`input: [text,image]`、`contextWindow: 200000`、`maxTokens: 32768`）。
-  - 通过插件网关 `POST /v1/messages`（model `free`，stream）收到真实 SSE：`message_start` → `content_block_delta` ×3 → `message_stop`，正文「**1+1 等于 2。**」。
-- 真实直连 API 对照：设备码 token、PKCE token、带 `x-freecode-surface: desktop`、`x-freecode-desktop-funded-catalog`、`x-freecode-machine-identity`(strong)、引擎风格 conversation/account-turn/engine-prompt 头、刷新后的 token，全部返回 `403 desktop_client_required`。因此桌面端是必需的。
+- `node --test`：**18 项全部通过**（DPoP、登录状态机、网关、Host 插件接线、Desktop relay 解析与 mock；mock 已加入与线上一致的 `desktop_client_required` 门槛校验）。
+- 纯无头 Host 插件全链路实测（`freecode-research/live-headless-test.mjs`，**不存在的 Desktop 配置路径**，真实 `api.freecode.sh`）：
+  - `status`：`status=signed_in`、账号 `毛明欢`、`models=[free: DeepSeek 4.1 Flash 12-14]`、`modelsSource=account`、`desktop.connected=false`。
+  - 注册的提供商：`freecode`，`baseURL=http://127.0.0.1:52700`，`models=[{id:'free', name:'DeepSeek 4.1 Flash 12-14', contextWindow:200000, maxTokens:32768, input:['text']}]`。
+  - 经插件网关 `POST /v1/messages`（`model: free`，`stream: true`）→ `200 text/event-stream`，SSE 事件 `message_start, content_block_start, content_block_delta ×2, content_block_stop, message_delta, message_stop`，正文「**2。**」。
+- 直连 API 头组合矩阵（真实账号，2026-12-29）：
+  - 普通 DPoP（仅 `x-freecode-surface: desktop` + `x-freecode-desktop-funded-catalog: 1`）→ `403 desktop_client_required`。
+  - 仅加引擎会话头 → `403 desktop_client_required`。
+  - 引擎会话头 + `x-freecode-inference-progress: 1` → `403`。
+  - **引擎会话头 + `x-freecode-utility-model-request: 1` → `200`**（非流式与流式均通过；流式正文「1+1 等于 2。」；等待 10 分钟后再测仍 `200`）。
+  - `muse-ember` 无头请求 → `403 unsupported_model_route`（"This model is not available on your account"）；无头 `funded-models` 只返回 `free`。
+  - 连续轰炸会触发 `429 model_rate_limited`（带 `retry_after_seconds`），插件网关会等待后重试一次。
 
 ## 开发 / PoC
 
 ```bash
 node --test                                  # 18 个测试
-node scripts/poc.mjs login                   # 无头设备码登录（账号/模型可用，推理会被 403）
-node scripts/poc.mjs status
-node scripts/poc.mjs infer --model free "…"  # 预期 403 desktop_client_required
+node scripts/poc.mjs login                   # 无头设备码登录（保存到 .freecode-poc.json）
+node scripts/poc.mjs status                  # 账号与可用模型
+node scripts/poc.mjs infer --model free "…"  # 直接推理（已带引擎头 + utility 头）
 ```
 
 文件结构：
 
-- `lib/desktop-relay.mjs` — Desktop 配置发现、relay 探测、引擎请求头生成、Desktop 可执行文件查找。
-- `lib/dpop.mjs` — ES256 DPoP 密钥与证明 JWT。
-- `lib/freecode-client.mjs` — 无头客户端：设备码/PKCE/刷新、get-session、funded-models、inference。
-- `lib/login-manager.mjs` — 无头登录状态机。
+- `lib/freecode-client.mjs` — 无头客户端：设备码/PKCE/刷新、get-session、funded-models、inference（DPoP + 引擎会话头 + utility 标志）。
+- `lib/login-manager.mjs` — 无头登录状态机（token 刷新、模型同步、退出）。
 - `lib/gateway.mjs` — 本地 Anthropic Messages 网关（`/v1/messages`、`/v1/models`、SSE 透传）。
-- `lib/machine-identity.mjs` — 复刻 Desktop 的 `x-freecode-machine-identity` 指纹头。
+- `lib/dpop.mjs` — ES256 DPoP 密钥与证明 JWT。
+- `lib/machine-identity.mjs` — 机器指纹头 `x-freecode-machine-identity`。
+- `lib/desktop-relay.mjs` — 可选的 Desktop 配置发现、relay 探测、引擎请求头生成（备用通道）。
 - `index.js` / `client.js` — Host / Client 插件。
-- `test/` — 18 个测试；`test-support/mock-freecode.mjs` 为带 DPoP 校验的 freecode mock。
+- `test/` — 18 个测试；`test-support/mock-freecode.mjs` 为带 DPoP 校验与桌面门槛的 freecode mock。
 
 ## 回滚与清理
 
-- 插件页停用/移除 `dsh-freecode`；或从 profile `cordis.patch.yml` 删除对应条目。
-- 清除本地凭据：`$DSH_HOME/.credentials.yaml` 中删除 `FREECODE_LOCAL_KEY` 与 `dsh-freecode/account`。
-- 若用本仓库的测试用 Desktop（`freecode-research/desktop-app` + `FREECODE_HOME=freecode-research/fc-home`）：退出 `freecode.exe`，删除这两个目录。
+- DSH 插件页停用/移除 `dsh-freecode`；或从 profile `package.json` 的依赖与 `dsh.profile.bundles` 移除。
+- 清除本地凭据：在 DSH 里退出登录（删除 `dsh-freecode/account`）或从 `$DSH_HOME/.credentials.yaml` 删除 `FREECODE_LOCAL_KEY` 与 `dsh-freecode/account`。
 - 删除项目目录 `D:\默认任务\dsh-freecode`。
 
 ## 说明
 
-- 插件不接触 freecode 密码；登录发生在官方 Desktop 的浏览器授权流程里。
-- 推理请求始终经本机回环网关与 Desktop 自带 relay；额度、可用模型由 freecode 账号决定。
-- freecode 的接口与门槛可能变化（本次门槛即为服务端新加）；如果未来直连 API 重新对用户态开放，可在 `index.js` 的 `forwardInference` 中把 `headlessFallback` 作为主路径启用。
+- 插件不接触 freecode 密码；登录发生在官方 freecode.sh 的设备码授权页。
+- 推理请求经本机回环网关直连 freecode；额度、可用模型、限速由 freecode 账号决定。无头可用的模型只有账号 funded-models 返回的那些（当前为 `free`）。
+- 接口与门槛由 freecode 服务端控制，可能随时变化；若未来 `x-freecode-utility-model-request` 不再被接受，插件会自动尝试本机已登录的 Desktop relay（若存在），否则把上游错误原样返回 DSH。

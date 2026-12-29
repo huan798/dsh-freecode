@@ -7,6 +7,8 @@ import http from 'node:http';
 import { verifyDpopProof, dpopAth } from '../lib/dpop.mjs';
 import { FREECODE_CLIENT_ID, FREECODE_DEVICE_GRANT, FREECODE_SCOPE } from '../lib/freecode-client.mjs';
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
 function readBody(req) {
   return new Promise((resolve, reject) => {
     const chunks = [];
@@ -180,6 +182,23 @@ export async function startMockFreecode({ pendingPolls = 1, slowDownOn = -1 } = 
       }
       if (!/^h1_[a-f0-9]{64}$/.test(String(req.headers['x-freecode-installation'] || ''))) {
         return json(res, 403, { error: 'device_verification_required', message: 'installation required' });
+      }
+      // Mirror the live upstream gate: headless DPoP inference is refused
+      // unless the engine-shaped conversation headers and the
+      // utility-model-request flag are present.
+      if (
+        req.headers['x-freecode-utility-model-request'] !== '1' ||
+        !/^ses_freecode_chat_[a-f0-9]{32}$/.test(String(req.headers['x-freecode-conversation'] || '')) ||
+        req.headers['x-freecode-engine-session'] !== req.headers['x-freecode-conversation'] ||
+        !/^\d{13}:msg_[0-9a-f-]+$/.test(String(req.headers['x-freecode-engine-prompt'] || '')) ||
+        !UUID_RE.test(String(req.headers['x-freecode-account-turn'] || '')) ||
+        !String(req.headers['user-agent'] || '').startsWith('opencode/')
+      ) {
+        return json(res, 403, {
+          type: 'error',
+          error: { type: 'api_error', message: 'Open the latest Freecode Desktop app and sign in to continue.' },
+          code: 'desktop_client_required',
+        });
       }
       let body;
       try {

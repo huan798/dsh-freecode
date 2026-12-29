@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Freecode",
-    "description": "自动发现并连接已登录的 Freecode Desktop，读取账号可用的免费模型（free、muse-ember 等），注册为 DSH 模型提供商 freecode，并通过本机网关转发推理请求。",
+    "description": "在 DSH 内登录 freecode 账号，读取账号可用的免费模型，注册为 DSH 模型提供商 freecode，并经本机网关直连 freecode 推理接口；无需安装或运行 Freecode Desktop，检测到已登录的桌面端时可作为备用通道。",
     "detail": "docs/DETAIL.md"
   }
 }

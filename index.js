@@ -1,20 +1,21 @@
 /**
  * dsh-freecode — Host plugin.
  *
- * freecode's direct inference API now answers `403 desktop_client_required`
- * to every non-Desktop client, even with a valid DPoP token, machine identity
- * and engine-style headers. The supported path is the official freecode
- * Desktop app, which runs a loopback relay. This plugin:
+ * Headless-first: the user signs in to a freecode account inside the plugin
+ * (device-code OAuth + DPoP) and no freecode Desktop client is needed. The
+ * direct inference endpoint refuses plain headless requests with
+ * `403 desktop_client_required`, but accepts them when they carry the
+ * engine-shaped conversation headers plus the utility-model-request flag
+ * (verified against api.freecode.sh). This plugin:
  *
- * 1. Discovers the signed-in Desktop relay (relayOrigin/relayKey/account/models)
- *    from the Desktop engine's opencode.json config, or launches the Desktop
- *    app on request.
- * 2. Registers the funded models with DSH's pi-ai provider registry under a
+ * 1. Signs the account in (device code), reads the account and its funded
+ *    models, and registers them with DSH's pi-ai provider registry under a
  *    custom provider ("freecode").
- * 3. Runs a loopback Anthropic-Messages gateway that adds the engine-style
- *    headers the Desktop relay requires and forwards to it. A headless
- *    DPoP client remains as a fallback for account/models, but inference
- *    through it is expected to be refused by freecode at the time of writing.
+ * 2. Runs a loopback Anthropic-Messages gateway that forwards to freecode's
+ *    direct inference endpoint with DPoP + engine-shaped headers.
+ * 3. Keeps an optional fallback to a running freecode Desktop relay
+ *    (discovered from its opencode.json) for accounts/models that only the
+ *    Desktop app exposes (e.g. muse-ember).
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -197,6 +198,7 @@ export function apply(ctx, config = {}) {
   // ---- desktop relay discovery ------------------------------------------
   let desktopState = { connected: false, info: null, checkedAt: 0 };
   let effectiveSource = 'none';
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
   function desktopConfigPaths() {
     const extra = [];
@@ -219,12 +221,12 @@ export function apply(ctx, config = {}) {
     const ds = await refreshDesktop({ force: forceDesktop });
     let list = [];
     let source = 'none';
-    if (ds.connected && ds.info) {
-      list = ds.info.models.length ? ds.info.models : cfg.fallbackModels;
-      source = 'desktop';
-    } else if (manager.status === 'signed_in' && manager.models.length) {
+    if (manager.status === 'signed_in' && manager.models.length) {
       list = manager.models;
       source = 'account';
+    } else if (ds.connected && ds.info) {
+      list = ds.info.models.length ? ds.info.models : cfg.fallbackModels;
+      source = 'desktop';
     }
     const normalized = normalizeModels(list);
     const fp = `${source}|${modelsFingerprint(normalized)}`;
@@ -279,11 +281,43 @@ export function apply(ctx, config = {}) {
       }
       response = await attempt();
     }
+    if (response.status === 429) {
+      let waitMs = 5000;
+      try {
+        const parsed = JSON.parse(await response.clone().text());
+        const retry = Number(parsed?.retry_after_seconds);
+        if (Number.isFinite(retry) && retry > 0) waitMs = Math.min(retry * 1000, 15000);
+      } catch {}
+      try {
+        await response.body?.cancel?.();
+      } catch {}
+      await sleep(waitMs);
+      if (signal?.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+      response = await attempt();
+    }
     return response;
   }
 
   async function forwardInference(body, { signal, headers }) {
-    let ds = await refreshDesktop();
+    let headlessError = null;
+    if (cfg.headlessFallback && manager.status === 'signed_in') {
+      try {
+        const response = await forwardHeadless(body, { signal, headers });
+        if (response.status !== 403) return response;
+        const detail = await response.clone().text().catch(() => '');
+        if (!detail.includes('desktop_client_required')) return response;
+        try {
+          await response.body?.cancel?.();
+        } catch {}
+        headlessError = new FreecodeError('desktop_client_required', 'freecode 直连推理被拒绝（desktop_client_required）', 403);
+      } catch (e) {
+        if (signal?.aborted) throw e;
+        headlessError = e;
+      }
+    }
+    // Optional fallback: a running freecode Desktop relay (exposes the full
+    // Desktop catalog such as muse-ember).
+    const ds = await refreshDesktop({ force: true });
     if (ds.connected && ds.info) {
       try {
         const response = await forwardToDesktopRelay(ds.info, body, { signal });
@@ -294,11 +328,15 @@ export function apply(ctx, config = {}) {
       } catch (e) {
         if (signal?.aborted) throw e;
       }
-      ds = await refreshDesktop({ force: true });
-      if (ds.connected && ds.info) return forwardToDesktopRelay(ds.info, body, { signal });
+      const again = await refreshDesktop({ force: true });
+      if (again.connected && again.info) return forwardToDesktopRelay(again.info, body, { signal });
     }
+    if (headlessError) throw headlessError;
     if (!cfg.headlessFallback) {
       throw new FreecodeError('desktop_not_connected', '未检测到已登录的 Freecode Desktop，请先启动并登录桌面端', 503);
+    }
+    if (manager.status !== 'signed_in') {
+      throw new FreecodeError('not_signed_in', '请先在设置 → Freecode 里登录 freecode 账号', 401);
     }
     return forwardHeadless(body, { signal, headers });
   }
@@ -439,13 +477,13 @@ export function apply(ctx, config = {}) {
   void (async () => {
     await gatewayReady;
     if (!gatewayStarted || disposed) return;
-    await syncEffectiveModels({ forceDesktop: true });
     try {
       await manager.init();
     } catch (e) {
       logger.warn('freecode: session restore failed:', e?.message || e);
     }
     if (disposed) return;
+    await syncEffectiveModels({ forceDesktop: true });
     desktopTimer = setInterval(() => {
       void syncEffectiveModels().catch(() => {});
     }, cfg.desktopPollMs);

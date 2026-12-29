@@ -1,6 +1,6 @@
 {
   "name": "dsh-freecode",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "description": "Use a signed-in freecode Desktop relay from DeepSeek​ Harness: adds the funded models as a custom provider and forwards inference through a local Anthropic-Messages gateway.",
   "type": "module",

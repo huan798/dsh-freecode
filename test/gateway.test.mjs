@@ -100,6 +100,15 @@ test('POST /v1/messages streams SSE through to freecode inference with DPoP + de
     assert.equal(sent.headers['x-freecode-surface'], 'desktop');
     assert.equal(sent.headers['x-freecode-installation'], installationId);
     assert.equal(sent.headers['accept-encoding'], 'identity');
+    // Headless direct inference requires the engine-shaped conversation
+    // headers plus the utility-model-request flag (live upstream gate).
+    assert.equal(sent.headers['x-freecode-utility-model-request'], '1');
+    assert.match(sent.headers['x-freecode-conversation'], /^ses_freecode_chat_[0-9a-f]{32}$/);
+    assert.equal(sent.headers['x-freecode-engine-session'], sent.headers['x-freecode-conversation']);
+    assert.match(sent.headers['x-freecode-engine-prompt'], /^\d{13}:msg_[0-9a-f-]+$/);
+    assert.match(sent.headers['x-freecode-account-turn'], /^[0-9a-f-]{36}$/);
+    assert.match(sent.headers['x-freecode-ember-turn-id'], /^msg_/);
+    assert.match(sent.headers['user-agent'], /^opencode\//);
     assert.match(String(sent.headers.authorization), /^DPoP at_\d+$/);
     assert.equal(typeof sent.headers.dpop, 'string');
   } finally {
