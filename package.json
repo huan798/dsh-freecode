@@ -1,10 +1,26 @@
 {
   "name": "dsh-freecode",
   "version": "0.3.1",
-  "private": true,
-  "description": "Use a signed-in freecode Desktop relay from DeepSeek​ Harness: adds the funded models as a custom provider and forwards inference through a local Anthropic-Messages gateway.",
+  "description": "DeepSeek Harness plugin: sign in to a freecode account and use its funded models (DeepSeek 4.1 Flash 12-14, Muse Ember 1.1) without the Freecode Desktop app.",
   "type": "module",
   "license": "MIT",
+  "author": "huan798",
+  "homepage": "https://github.com/huan798/dsh-freecode#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/huan798/dsh-freecode.git"
+  },
+  "bugs": {
+    "url": "https://github.com/huan798/dsh-freecode/issues"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "freecode",
+    "anthropic-messages",
+    "dpop"
+  ],
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
@@ -20,7 +36,9 @@
     "locale/*.json",
     "docs",
     "icon.svg",
-    "README.md"
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
   ],
   "engines": {
     "node": ">=18",
@@ -28,6 +46,7 @@
   },
   "scripts": {
     "test": "node --test",
+    "check": "node scripts/check-package.mjs",
     "poc": "node scripts/poc.mjs"
   },
   "dsh": {
@@ -36,7 +55,9 @@
     },
     "client": {
       "platform": "web",
-      "inject": ["@deepseek-ai/dsh-client-ui-settings"]
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-settings"
+      ]
     }
   }
 }

@@ -1,100 +1,165 @@
 # dsh-freecode
 
-一个 DeepSeek​​ Harness (DSH) 插件：在 DSH 内登录 freecode 账号，读取账号可用的免费模型，注册为 DSH 模型提供商 `freecode`，并通过本机网关直连 freecode 的推理接口。**不需要安装或运行 Freecode Desktop 客户端**（若本机恰好有已登录的 Desktop，会作为备用通道）。
+DeepSeek​ Harness (DSH) 插件：在 DSH 里登录 freecode 账号，把账号可用的免费模型注册为 DSH 模型提供商 `freecode`，并直连 freecode 推理接口。**不需要安装或运行 Freecode Desktop 客户端**。
 
-> **实测结论（2026-12-29）**：freecode 直连推理接口 `/api/workspace/inference/v1/messages` 对普通无头请求返回 `403 desktop_client_required`（"Open the latest Freecode Desktop app and sign in to continue."）。但带上引擎形状的会话头（`x-freecode-conversation` / `x-freecode-conversation-created-at` / `x-freecode-engine-session` / `x-freecode-engine-prompt` / `x-freecode-account-turn`、`user-agent: opencode/...`）**外加 `x-freecode-utility-model-request: 1`** 后，无头 DPoP 登录即可获得 `200`，流式 SSE 正常（`message_start → content_block_delta → message_stop`）。详见下方「实测验证」。
+## 特性
 
-## 工作方式
+- 设备码（device-code OAuth）+ DPoP 登录，refresh token 与 DPoP 私钥存放在 DSH 凭据中，不接触账号密码。
+- 自动读取账号与可用模型：`DeepSeek 4.1 Flash 12-14`（`free`）、`Muse Ember 1.1`（`muse-ember`）。
+- 通过本机回环网关提供 Anthropic Messages 协议（`/v1/messages`、`/v1/models`），SSE 原样流式转发。
+- 遇到限流（429）按 `retry_after_seconds` 自动退避重试。
+- 可选：本机若有已登录的 Freecode Desktop，其本地 relay 仅作为备用通道，不参与主路径。
 
+## 安装
+
+要求：DSH `0.4.0-rc.1`（Desktop profile）、Node.js `>= 18`。
+
+### 方式 A：本地目录（当前可用）
+
+1. 下载或克隆仓库：
+
+   ```bash
+   git clone https://github.com/huan798/dsh-freecode.git
+   ```
+
+2. 把插件目录放在纯 ASCII 路径下，例如 Windows 的 `C:\Users\<你>\.dsh\local-plugins\dsh-freecode`（含中文的目录会被 DSH 安装器判为无效插件包）。
+3. DSH → **插件** → **添加插件** → 填入该目录的绝对路径 → **安装** → **立即启用**。
+4. 打开 **设置 → Freecode** → 点 **登录 Freecode**，在浏览器确认设备授权码；卡片变为「已登录：账号名」，模型自动出现在选择器里。
+5. 新会话 → 模型选择器 → `Freecode` 分组 → 选 `DeepSeek 4.1 Flash 12-14` 或 `Muse Ember 1.1`，开始对话。
+
+卸载：DSH 插件页 → Freecode → 卸载。登录凭据在 DSH 凭据 `dsh-freecode/account`，退出登录即删除。
+
+### 方式 B：从 GitHub 直接安装
+
+DSH 插件安装器支持 GitHub 仓库地址；本仓库标准布局（`package.json` 的 `name`/`version`/`description`/`repository`/`dsh.bundle.patch`、`exports`、入口 `index.js` 与 `client.js`）已按规范填写：
+
+```text
+huan798/dsh-freecode
+或
+https://github.com/huan798/dsh-freecode
 ```
-DSH Client 插件 (client.js)                DSH Host 插件 (index.js)
-┌──────────────────────────┐   fetch     ┌─────────────────────────────────────────────┐
-│ 设置 → Freecode 卡片      │────────────▶│ /freecode/ui/status, login/*, sync, logout   │
-│ [登录 Freecode] 设备码授权 │◀────────────│ 无头设备码 OAuth + DPoP（ctx.credentials 保存）│
-└──────────────────────────┘             │ 读取 /get-session + /funded-models            │
-                                          │                                             │
-                                          │ 本地网关 127.0.0.1:17890                     │
-                                          │   POST /v1/messages                         │
-                                          │     + DPoP + 引擎会话头 + utility-model-request│
-                                          │     + machine-identity                       │
-                                          │   → https://api.freecode.sh/api/workspace/   │
-                                          │       inference/v1/messages                 │
-                                          │                                             │
-                                          │ ctx.piAiProviders.register('freecode', …)   │
-                                          └─────────────────────────────────────────────┘
-```
 
-1. **登录**：**设置 → Freecode → 登录 Freecode** 发起设备码流程（`POST /api/auth/device/code`，client `freecode-cli`，scope 含 `freecode:inference`），浏览器打开授权页确认后插件轮询 `/api/auth/oauth2/token` 拿到 DPoP 绑定的 access/refresh token，存入 DSH 凭据 `dsh-freecode/account`（只存 refresh token 与 DPoP 私钥）。
-2. **账号与模型**：`GET /api/auth/get-session` 拿账号资料，`GET /api/workspace/funded-models?launches=1` 拿免费模型列表；该请求带上 `x-freecode-ember-fallback-v1: 1`（Desktop 运行时 `wR` 对 funded-models 加的 ember 能力头）后返回 `free`（DeepSeek 4.1 Flash 12-14）与 `muse-ember`（Muse Ember 1.1），不带时只有 `free`。模型注册为 DSH 提供商 `freecode`，出现在模型选择器里。
-3. **转发推理**：DSH 的 pi-ai 适配器把 Anthropic Messages 请求发到本机网关（`FREECODE_LOCAL_KEY` 鉴权）；网关转发到 `api.freecode.sh`，每个请求生成新的引擎风格会话头（`ses_freecode_chat_<32hex>`、`msg_<uuid>` 的 engine-prompt、account-turn、`x-freecode-utility-model-request: 1`、`opencode/...` UA），附带 DPoP 证明与机器指纹；`muse-ember` 请求另带 `x-freecode-ember-fallback-v1: 1` 与 `x-freecode-ember-turn-id: msg_<uuid>`。SSE 原样流回 DSH。遇到 429 按 `retry_after_seconds` 重试（最多 2 次，单次最多等 30 秒）。
-4. **可选 Desktop 备用**：如果本机正在运行已登录的 Freecode Desktop，插件仍能发现它的本地 relay（`opencode.json` 的 `relayOrigin`/`relayKey`/模型），在直连返回 `desktop_client_required` 时作为备用通道；无头已登录时账号模型优先，不会依赖 Desktop。
+在 **插件 → 添加插件** 填该地址即可（通过 GitHub 克隆安装，需要网络可达 github.com；若无法解析请用方式 A）。安装器解析 `package.json` → pnpm 克隆到 profile → 写入依赖与 `dsh.profile.bundles`。安装后同样到 **设置 → Freecode** 完成浏览器登录。
 
-## 安装到 DSH
+> 本机实测过的安装路径是方式 A（本地 ASCII 目录 + `link:` 依赖）。方式 B 未在本机实测；若安装器拒绝，改用方式 A 即可。
 
-运行环境：DSH `0.4.0-rc.1`（Desktop profile）。
-
-1. 在 DSH 的 **插件** 页选择 **添加插件**，把插件目录（ASCII 路径，例如 `C:\Users\Administrator\.dsh\local-plugins\dsh-freecode`）作为本地插件包添加并启用。
-2. 打开 **设置 → Freecode**，点 **登录 Freecode**，浏览器完成 freecode 授权；卡片变为「已登录：账号名」并列出模型。
-3. 回到模型选择器，选择 `Freecode` 分组下的 `DeepSeek 4.1 Flash 12-14`（模型 id `free`）。
-
-### 配置文件（`cordis.patch.yml` 中 `dsh-freecode` 的 `config`，均可省略）
+### 插件配置（可选，写在 profile 的 `cordis.patch.yml`，全部可省略）
 
 | 字段 | 默认 | 说明 |
 |---|---|---|
-| `gatewayPort` | `17890` | 插件本地网关端口（DSH 提供商指向它） |
+| `gatewayPort` | `17890` | 本地网关端口 |
 | `gatewayHost` | `127.0.0.1` | 仅回环 |
-| `displayName` | `Freecode` | 选择器里的提供商名称 |
+| `displayName` | `Freecode` | 模型选择器里的提供商名称 |
 | `providerId` | `freecode` | 路由键 |
-| `contextWindow` / `maxTokens` / `input` | `200000` / `32768` / `["text"]` | 模型列表未给出的字段的兜底值 |
-| `headlessFallback` | `true` | 是否启用无头直连（主路径）。设为 `false` 时只走 Desktop relay |
-| `desktopConfigPath` | 自动发现 | 覆盖 Desktop 的 `opencode.json` 路径（仅备用通道用） |
-| `desktopExe` / `desktopHome` / `desktopArgs` / `desktopPollMs` / `desktopProbeMs` | — | 仅备用 Desktop 通道用；不装 Desktop 时无需配置 |
+| `contextWindow` / `maxTokens` / `input` | `200000` / `32768` / `["text"]` | 模型字段兜底值 |
+| `headlessFallback` | `true` | 无头直连主路径；`false` 时只走 Desktop relay |
+| `desktopConfigPath` / `desktopExe` / `desktopHome` / `desktopArgs` / `desktopPollMs` / `desktopProbeMs` | — | 仅备用 Desktop 通道使用，装纯无头无需配置 |
 
-本地网关访问密钥：每次插件启动随机生成并写入 DSH 凭据引用 `FREECODE_LOCAL_KEY`。
+## 技术路线
 
-## 实测验证
-
-- `node --test`：**18 项全部通过**（DPoP、登录状态机、网关、Host 插件接线、Desktop relay 解析与 mock；mock 已加入与线上一致的 `desktop_client_required` 门槛校验）。
-- 纯无头 Host 插件全链路实测（`freecode-research/live-headless-test.mjs`，**不存在的 Desktop 配置路径**，真实 `api.freecode.sh`）：
-  - `status`：`status=signed_in`（账号名已脱敏）、`models=[free: DeepSeek 4.1 Flash 12-14]`、`modelsSource=account`、`desktop.connected=false`。
-  - 注册的提供商：`freecode`，`baseURL=http://127.0.0.1:52700`，`models=[{id:'free', name:'DeepSeek 4.1 Flash 12-14', contextWindow:200000, maxTokens:32768, input:['text']}]`。
-  - 经插件网关 `POST /v1/messages`（`model: free`，`stream: true`）→ `200 text/event-stream`，SSE 事件 `message_start, content_block_start, content_block_delta ×2, content_block_stop, message_delta, message_stop`，正文「**2。**」。
-- 直连 API 头组合矩阵（真实账号，2026-12-29）：
-  - 普通 DPoP（仅 `x-freecode-surface: desktop` + `x-freecode-desktop-funded-catalog: 1`）→ `403 desktop_client_required`。
-  - 仅加引擎会话头 → `403 desktop_client_required`。
-  - 引擎会话头 + `x-freecode-inference-progress: 1` → `403`。
-  - **引擎会话头 + `x-freecode-utility-model-request: 1` → `200`**（非流式与流式均通过；流式正文「1+1 等于 2。」；等待 10 分钟后再测仍 `200`）。
-  - `muse-ember`：不带 ember 能力头时 `funded-models` 只返回 `free`、推理返回 `403 unsupported_model_route`；带上 `x-freecode-ember-fallback-v1: 1` 后 `funded-models` 返回 `free` + `muse-ember`（`defaultModel: muse-ember`），推理请求另带 `x-freecode-ember-turn-id` 与 utility 头 → `200 text/event-stream`，响应头 `x-freecode-funded-model: muse-ember`，正文「缪斯就绪」（响应体 `model` 字段显示 `free`，属上游标注）。
-  - 连续轰炸会触发 `429 model_rate_limited`（带 `retry_after_seconds`，实测出现 5s / 17s），插件网关会等待后重试（最多 2 次，单次最多 30 秒）。
-
-## 开发 / PoC
-
-```bash
-node --test                                  # 18 个测试
-node scripts/poc.mjs login                   # 无头设备码登录（保存到 .freecode-poc.json）
-node scripts/poc.mjs status                  # 账号与可用模型
-node scripts/poc.mjs infer --model free "…"  # 直接推理（已带引擎头 + utility 头）
+```
+DSH 模型选择器
+   │  Anthropic Messages
+   ▼
+DSH pi-ai 适配器 ──► 插件网关 http://127.0.0.1:17890/v1/messages  (FREECODE_LOCAL_KEY 鉴权)
+                          │
+                          ▼
+                     lib/freecode-client.mjs
+                     · DPoP access token（每 60 分钟刷新）
+                     · 引擎会话头（每次请求新生成）
+                     · 机器指纹 x-freecode-machine-identity
+                          │
+                          ▼
+              https://api.freecode.sh/api/workspace/inference/v1/messages
 ```
 
-文件结构：
+1. **登录** — `POST https://auth.freecode.sh/api/auth/device/code`（client `freecode-cli`，scope 含 `freecode:inference`）→ 浏览器授权页确认 → 轮询 `/api/auth/oauth2/token` 拿 DPoP 绑定的 access/refresh token。存储：DSH 凭据记录 `dsh-freecode/account`（`kind: grant`，payload 含 `refreshToken`、`dpopPrivateJwk`、`installationId`、`user`）。刷新：`grant_type=refresh_token` + 新的 DPoP 证明。
+2. **账号与模型** — `GET /api/auth/get-session`、`GET /api/workspace/funded-models?launches=1`，附带 `x-freecode-ember-fallback-v1: 1` 时返回 `free` 与 `muse-ember`；注册到 `ctx.piAiProviders.register('freecode', { api: 'anthropic-messages', baseURL: 'http://127.0.0.1:17890', apiKeyEnv: 'FREECODE_LOCAL_KEY', models })`。
+3. **推理** — 上游对普通无头请求返回 `403 desktop_client_required`。绕过该门槛的实测结论：请求需同时带引擎会话头与效用标志（见下表），缺任一项返回 403。`lib/freecode-client.mjs` 的 `inferenceRequest` 默认附带全部所需头；`muse-ember` 另带 ember 能力头与 `x-freecode-ember-turn-id`。
+4. **网关** — `lib/gateway.mjs` 校验本地 key、转发、SSE 透传、客户端断开即 abort 上游；`index.js` 对 429 按 `retry_after_seconds` 重试最多 2 次（单次 ≤ 30s）。
+5. **备用通道** — 直连返回 `desktop_client_required` 且本机存在运行中的 Desktop relay（读取其 `opencode.json` 的 `relayOrigin`/`relayKey`）时，改由 relay 转发。
 
-- `lib/freecode-client.mjs` — 无头客户端：设备码/PKCE/刷新、get-session、funded-models、inference（DPoP + 引擎会话头 + utility 标志）。
-- `lib/login-manager.mjs` — 无头登录状态机（token 刷新、模型同步、退出）。
-- `lib/gateway.mjs` — 本地 Anthropic Messages 网关（`/v1/messages`、`/v1/models`、SSE 透传）。
-- `lib/dpop.mjs` — ES256 DPoP 密钥与证明 JWT。
-- `lib/machine-identity.mjs` — 机器指纹头 `x-freecode-machine-identity`。
-- `lib/desktop-relay.mjs` — 可选的 Desktop 配置发现、relay 探测、引擎请求头生成（备用通道）。
-- `index.js` / `client.js` — Host / Client 插件。
-- `test/` — 18 个测试；`test-support/mock-freecode.mjs` 为带 DPoP 校验与桌面门槛的 freecode mock。
+### 请求头清单
 
-## 回滚与清理
+| 头 | 值 | 作用 |
+|---|---|---|
+| `authorization` | `DPoP <accessToken>` | DPoP 绑定访问令牌 |
+| `dpop` | ES256 证明 JWT | 签名覆盖 `htu`/`htm`/`ath` |
+| `x-freecode-installation` | `h1_<64hex>` | 安装标识 |
+| `x-freecode-machine-identity` | base64url(JSON 指纹) | 机器指纹 |
+| `x-freecode-surface` | `desktop` | 来源标记 |
+| `x-freecode-desktop-funded-catalog` | `1` | 免费目录 |
+| `user-agent` | `opencode/latest/2.5.1/cli` | 引擎 UA |
+| `x-freecode-conversation` / `x-freecode-engine-session` | `ses_freecode_chat_<32hex>` | 同一次会话 |
+| `x-freecode-conversation-created-at` | 毫秒时间戳 | 会话创建时间 |
+| `x-freecode-engine-prompt` | `<ms>:msg_<uuid>` | 提示 id |
+| `x-freecode-account-turn` | `<uuid>` | 账号 turn |
+| `x-freecode-utility-model-request` | `1` | **决定性门槛** |
+| `x-freecode-ember-fallback-v1` | `1` | 启用 Muse Ember 目录与路由 |
+| `x-freecode-ember-turn-id` | `msg_<uuid>` | 仅 `muse-ember` |
 
-- DSH 插件页停用/移除 `dsh-freecode`；或从 profile `package.json` 的依赖与 `dsh.profile.bundles` 移除。
-- 清除本地凭据：在 DSH 里退出登录（删除 `dsh-freecode/account`）或从 `$DSH_HOME/.credentials.yaml` 删除 `FREECODE_LOCAL_KEY` 与 `dsh-freecode/account`。
-- 删除项目目录 `D:\默认任务\dsh-freecode`。
+### 实测矩阵（2026-12-29，真实账号）
 
-## 说明
+| 请求 | 结果 |
+|---|---|
+| DPoP + surface + funded-catalog | `403 desktop_client_required` |
+| 上述 + 引擎会话头 | `403 desktop_client_required` |
+| 上述 + `x-freecode-inference-progress: 1` | `403` |
+| 上述 + `x-freecode-utility-model-request: 1` | `200`，流式 SSE 完整（等待 10 分钟复测仍 200） |
+| `funded-models` 无 ember 头 | 仅 `free` |
+| `funded-models` + `x-freecode-ember-fallback-v1: 1` | `free` + `muse-ember`（`defaultModel: muse-ember`） |
+| `muse-ember` 推理（ember 头 + turn id + utility） | `200 text/event-stream`，`x-freecode-funded-model: muse-ember`，正文「缪斯就绪」 |
+| 连续快速请求 | `429 model_rate_limited`（带 `retry_after_seconds`） |
 
-- 插件不接触 freecode 密码；登录发生在官方 freecode.sh 的设备码授权页。
-- 推理请求经本机回环网关直连 freecode；额度、可用模型、限速由 freecode 账号决定。无头账号当前可用模型为 `free` 与 `muse-ember`（后者需 ember 能力头，插件已自动附带）。
-- 接口与门槛由 freecode 服务端控制，可能随时变化；若未来 `x-freecode-utility-model-request` 不再被接受，插件会自动尝试本机已登录的 Desktop relay（若存在），否则把上游错误原样返回 DSH。
+## 开发
+
+```bash
+node --test                                  # 18 个测试，离线可跑
+node scripts/poc.mjs login                   # 设备码登录（状态写入 .freecode-poc.json）
+node scripts/poc.mjs status                  # 账号与可用模型
+node scripts/poc.mjs models                  # 仅模型列表
+node scripts/poc.mjs infer --model free "…"  # 直连推理（已带引擎头 + utility 头）
+```
+
+`poc` 与插件共用 `lib/` 代码，`.freecode-poc.json` 已在 `.gitignore` 中。
+
+### 目录结构
+
+```
+index.js                  Host 插件：登录状态机、模型注册、网关转发、UI 路由
+client.js                 Client 插件：设置 → Freecode 卡片
+lib/freecode-client.mjs   无头客户端：OAuth/DPoP/账号/模型/推理
+lib/login-manager.mjs     登录状态机（刷新、同步、退出）
+lib/gateway.mjs           本地 Anthropic Messages 网关
+lib/dpop.mjs              ES256 DPoP 密钥与证明 JWT
+lib/machine-identity.mjs  机器指纹头
+lib/desktop-relay.mjs     可选 Desktop relay 发现（备用通道）
+locale/{zh,en}.json       插件元信息（中/英）
+docs/DETAIL.md            技术细节与排障
+scripts/poc.mjs           独立 PoC CLI
+test/                     18 个测试
+test-support/mock-freecode.mjs  带 DPoP 校验与桌面门槛的 mock
+cordis.patch.yml          插件 bundle 清单
+```
+
+## 限制
+
+- 可用模型、免费额度、限速由 freecode 账号决定；当前为 `free` 与 `muse-ember`。
+- 上游接口与门槛可能变化；插件会在直连失败且本机有 Desktop relay 时回退，否则原样返回上游错误。
+- 插件不读取或保存 Freecode Desktop 的登录 token；备用通道只用 Desktop 写出的回环 `relayOrigin`/`relayKey`。
+
+## 排障
+
+| 现象 | 处理 |
+|---|---|
+| 安装器提示「该路径不存在或不是有效的插件包」 | 把插件放到纯 ASCII 路径；确认 `package.json` 是 UTF-8 无 BOM |
+| 卡片显示「未登录」 | 点 **登录 Freecode**，在浏览器完成授权；登录码过期重新点击 |
+| 推理报 `401 authentication_required` | 登录过期；插件会刷新一次，仍失败则重新登录 |
+| 推理报 `403 desktop_client_required` | 请求缺引擎头/utility 标志或上游门槛变化；更新到最新版本并查看日志 `freecode:` |
+| 推理报 `429 model_rate_limited` | 请求过快；网关会自动退避重试，仍失败稍后再试 |
+| 模型选择器里没有 Freecode | 查看日志 `freecode: registered N model(s)` 与 `gateway listening`；确认端口 17890 未被占用 |
+| 列表里没有 `muse-ember` | 点「同步模型」；插件已附带 `x-freecode-ember-fallback-v1: 1` |
+
+## 许可
+
+[MIT](./LICENSE)
