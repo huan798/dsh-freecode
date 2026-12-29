@@ -92,6 +92,12 @@ async function cmdLogin() {
     try {
       r = await client.pollDeviceToken(start.deviceCode, dpop.privateJwk, { installationId: state.installationId });
     } catch (e) {
+      const transient = e?.code === 'network_unavailable' || e?.status === 0 || (Number.isInteger(e?.status) && (e.status >= 500 || e.status === 429));
+      if (transient && Date.now() < deadline) {
+        interval = Math.min(Math.max(interval * 2, 1), 30);
+        console.error(`网络抖动（${e?.message || e}），${interval}s 后重试…`);
+        continue;
+      }
       printError(e);
       process.exit(1);
     }
