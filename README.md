@@ -1,120 +1,51 @@
-# dsh-freecode
+﻿# dsh-freecode
 
-一个 DeepSeek Harness (DSH) 插件：在 DSH 里登录 freecode 账号，自动把该账号的免费模型注册进模型选择器（自定义提供商 `freecode`），并通过本机回环网关转发推理请求。
-
-**不需要安装 freecode 桌面客户端**。登录用的是 freecode 自己的 OAuth 设备码流程（`client_id=freecode-cli`，scope 含 `freecode:inference`），推理走桌面端同款的直连接口 `https://api.freecode.sh/api/workspace/inference/v1/messages`（Anthropic Messages 协议，带 DPoP 认证）。
-
-## 工作方式
+涓€涓?DeepSeek鈥?Harness (DSH) 鎻掍欢锛氳嚜鍔ㄥ彂鐜板凡鐧诲綍鐨?**freecode Desktop** 瀹㈡埛绔紝璇诲彇璐﹀彿涓庡厤璐规ā鍨嬶紝鎶婂畠浠敞鍐屼负 DSH 妯″瀷鎻愪緵鍟?`freecode`锛屽苟閫氳繃鏈満缃戝叧鎶婃帹鐞嗚姹傝浆鍙戠粰 Desktop 鐨勬湰鍦版帹鐞嗘湇鍔°€?
+> **瀹炴祴缁撹锛?026-12-29锛?*锛歠reecode 鐨勭洿杩炴帹鐞嗘帴鍙?`/api/workspace/inference/v1/messages` 鐜板湪浼氭嫆缁濇墍鏈夐潪妗岄潰瀹㈡埛绔紝杩斿洖 `403 desktop_client_required`锛?Open the latest Freecode Desktop app and sign in to continue."锛夆€斺€斿嵆浣跨敤璁惧鐮佹垨娴忚鍣?PKCE 鎹㈠埌鍚堟硶 DPoP token銆佸甫涓婃満鍣ㄦ寚绾逛笌寮曟搸椋庢牸璇锋眰澶翠篃涓€鏍枫€?*鎺ㄧ悊蹇呴』缁忚繃瀹樻柟 Freecode Desktop銆?* 鍏嶈垂璐﹀彿/妯″瀷鍒楄〃鎺ュ彛浠嶅彲鏃犲ご璁块棶銆?
+## 宸ヤ綔鏂瑰紡
 
 ```
-DSH Client 插件 (client.js)               DSH Host 插件 (index.js)
-┌──────────────────────────┐   fetch    ┌───────────────────────────────────────────┐
-│ 设置 → Freecode 卡片      │──────────▶│ /freecode/ui/status, login/start, sync,   │
-│ [登录 Freecode]           │◀──────────│ login/cancel, logout  (owner-only)        │
-└──────────────────────────┘            │                                           │
-        │ window.open                     │ LoginManager: device-code + DPoP / refresh │
-        ▼                                 │ Gateway: 127.0.0.1:<port>                 │
-https://freecode.sh/activate?user_code=…  │   /v1/messages → freecode inference API   │
-（用户用 GitHub/Google 登录并确认）        │ ctx.piAiProviders.register('freecode', …) │
-                                          └───────────────────────────────────────────┘
-```
+DSH Client 鎻掍欢 (client.js)                DSH Host 鎻掍欢 (index.js)
+鈹屸攢鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹?  fetch     鈹屸攢鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹?鈹?璁剧疆 鈫?Freecode 鍗＄墖      鈹傗攢鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈻垛攤 /freecode/ui/status, sync, desktop/launch    鈹?鈹?[鍚姩 Freecode Desktop]   鈹傗梹鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹?璇诲彇 Desktop 鐨?opencode.json:               鈹?鈹斺攢鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹?            鈹?  relayOrigin / relayKey / account / models  鈹?                                          鈹?                                            鈹?Freecode Desktop锛堝凡鐧诲綍锛?                鈹?鏈湴缃戝叧 127.0.0.1:17890                     鈹?  engine 閰嶇疆:                             鈹?  POST /v1/messages                         鈹?  ~/.freecode/native/desktop/config/      鈹?    + x-freecode-conversation / engine-     鈹?  opencode/opencode.json                  鈹?      session / engine-prompt / account-    鈹?  relayOrigin http://127.0.0.1:<port>     鈹?      turn / ember-turn-id, opencode UA     鈹?  relayKey   <闅忔満瀵嗛挜>                    鈹?  鈫?杞彂 Desktop relayOrigin/v1/messages     鈹?                                          鈹?                                            鈹?                                          鈹?ctx.piAiProviders.register('freecode', 鈥?   鈹?                                          鈹斺攢鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹?```
 
-1. **登录**：`POST https://auth.freecode.sh/api/auth/device/code` → 浏览器打开 `https://freecode.sh/activate?user_code=…` → Host 轮询 `POST /api/auth/oauth2/token`（设备码 + DPoP 证明 JWT）→ 拿到 access / refresh token。
-2. **账号与模型**：`GET https://api.freecode.sh/api/auth/get-session` 取账号；`GET /api/workspace/funded-models?launches=1` 取免费模型列表（如 `free`、`muse-ember`、`gpt-astra`、`ergo`、`gemini-neon`）。
-3. **注册模型**：宿主启动一个只监听 127.0.0.1 的网关（默认端口 `17890`），然后调用 `ctx.piAiProviders.register('freecode', { api: 'anthropic-messages', baseURL: 'http://127.0.0.1:17890', apiKeyEnv: 'FREECODE_LOCAL_KEY', models })`。模型立即出现在 DSH 模型选择器的 `Freecode` 提供商下；`sync` 或重新登录时用 `replace()` 更新；退出登录时撤回。
-4. **推理**：DSH 的 pi-ai 适配器把 Anthropic Messages 请求发到本地网关；网关校验本地 key 后，给请求加上 DPoP `Authorization` / `dpop` 证明和 `x-freecode-surface: desktop`、`x-freecode-installation` 等头，转发到 freecode 推理接口，SSE 原样流回。
+1. **鍙戠幇 Desktop**锛欻ost 鎻掍欢璇诲彇姝ｅ湪杩愯鐨?Freecode Desktop 鍐欏嚭鐨?`opencode.json`锛屼粠涓彇 `relayOrigin`銆乣relayKey`銆乣account` 鍜?`models`锛坄free`銆乣muse-ember`锛屽甫涓婁笅鏂?杈撳嚭/杈撳叆妯℃€佷俊鎭級锛屽苟鍚?relay 鍙戜竴涓甫 key 鐨勮交閲忔帰娴嬬‘璁ゅ瓨娲汇€?2. **娉ㄥ唽妯″瀷**锛氳皟鐢?`ctx.piAiProviders.register('freecode', { api: 'anthropic-messages', baseURL: 'http://127.0.0.1:17890', apiKeyEnv: 'FREECODE_LOCAL_KEY', models })`銆傛ā鍨嬬珛鍒诲嚭鐜板湪 DSH 妯″瀷閫夋嫨鍣ㄧ殑 `Freecode` 鎻愪緵鍟嗕笅锛涙彃浠舵瘡 4 绉掕疆璇?Desktop 鐘舵€侊紝Desktop 鐧诲綍/妯″瀷鍙樺寲/閫€鍑烘椂鑷姩 `replace()` 鎴栨挙鍥炪€?3. **杞彂鎺ㄧ悊**锛欴SH 鐨?pi-ai 閫傞厤鍣ㄦ妸 Anthropic Messages 璇锋眰鍙戝埌鏈満缃戝叧锛涚綉鍏虫牎楠屾湰鍦?key 鍚庯紝缁欒姹傚姞涓?Desktop 寮曟搸鍚屾璇锋眰澶达紙`ses_freecode_chat_<32hex>` 浼氳瘽銆乣x-freecode-conversation-created-at`銆乣<ms>:msg_<uuid>` 鐨?`x-freecode-engine-prompt`銆乣x-freecode-account-turn`銆乵use-ember 鐨?`x-freecode-ember-turn-id`銆乣user-agent: opencode/...`锛夛紝杞彂鍒?`relayOrigin/v1/messages`锛孲SE 鍘熸牱娴佸洖銆?4. **鍚姩 Desktop**锛氭病妫€娴嬪埌 Desktop 鏃讹紝鍗＄墖涓婄偣 **鍚姩 Freecode Desktop** 浼氬惎鍔ㄦ湰鏈?`freecode.exe`锛堟竻鐞?`ELECTRON_RUN_AS_NODE` 绛夌户鎵跨幆澧冨彉閲忥級锛涚敤鎴峰湪 Desktop 绐楀彛鐐?Sign in 瀹屾垚娴忚鍣ㄧ櫥褰曞悗锛屾彃浠惰嚜鍔ㄨ繛鎺ュ苟娣诲姞妯″瀷銆?
+鍏嶈垂鏃犲ご鐧诲綍锛堣澶囩爜 / PKCE + DPoP锛変粛淇濈暀鍦?`lib/` 涓?`scripts/poc.mjs` 涓紝鐢ㄤ簬璇诲彇璐﹀彿銆乣/funded-models`銆佽皟璇曞崗璁紱浣嗙敤瀹冭皟鐢ㄦ帹鐞嗘帴鍙ｇ洰鍓嶄細琚湇鍔＄浠?`desktop_client_required` 鎷掔粷锛屽洜姝や笉浣滀负涓昏矾寰勩€?
+## 瀹夎鍒?DSH
 
-凭据存储（DSH credentials seam）：
-
-- 记录 `dsh-freecode/account`（`kind: 'grant'`）：refresh token、DPoP 私钥 JWK、安装 id、账号摘要。
-- 引用 `FREECODE_LOCAL_KEY`：本地网关的随机访问密钥（由 pi-ai 作为 `x-api-key` 发送）。
-
-## 先做真账号 PoC（不装 DSH 也能验证）
-
-```bash
-cd dsh-freecode
-node scripts/poc.mjs login      # 打印授权链接和授权码；浏览器登录 freecode 并确认
-node scripts/poc.mjs status     # 打印账号与 funded-models
-node scripts/poc.mjs models     # 仅打印可用模型
-node scripts/poc.mjs infer --model free "用一句话解释 TCP 三次握手"
-node scripts/poc.mjs infer --model gpt-astra --tools "北京今天天气怎么样？"
-node scripts/poc.mjs infer --model muse-ember --raw "你好"   # 看原始 SSE
-```
-
-PoC 状态默认写在 `.freecode-poc.json`（已 gitignore，权限 600，包含 refresh token 与 DPoP 私钥）。
-
-## 安装到 DSH
-
-运行版本：DSH `0.4.0-rc.1`（Desktop profile）。
-
-1. 打开 **插件** 页，选择 **添加插件 / Add plugin**，把本地目录 `D:\默认任务\dsh-freecode` 作为插件包添加（等同于 `plugin_manager` 的 `install_bundle`，target 为这个目录）。
-2. 插件启用后，打开 **设置 → Freecode**（`settings.section` 卡片）。
-3. 点击 **登录 Freecode**，浏览器会打开 `freecode.sh` 授权页，登录并确认授权码；卡片会自动变成已登录，并显示 `已自动添加 N 个模型`。
-4. 回到模型选择器，选择提供商 `Freecode` 下的模型即可。模型变化时点卡片里的 **同步模型**；不在用了点 **退出登录**（撤回提供商并清除凭据记录）。
-
-也可在 profile 的 `cordis.patch.yml` 中手动插入：
-
-```yaml
-- insert:
-    - id: dsh-freecode
-      name: dsh-freecode
-      config: {}
-```
-
-### Host 配置项（`config`）
-
-| 字段 | 默认 | 说明 |
+杩愯鐜锛欴SH `0.4.0-rc.1`锛圖esktop profile锛夈€?
+1. 瀹夎骞剁櫥褰曞畼鏂?**Freecode Desktop**锛坄https://freecode.sh/download`锛夈€?2. 鍦?DSH 鐨?**鎻掍欢** 椤甸€夋嫨 **娣诲姞鎻掍欢 / Add plugin**锛屾妸鏈湴鐩綍 `D:\榛樿浠诲姟\dsh-freecode` 浣滀负鎻掍欢鍖呮坊鍔犮€?3. 鎵撳紑 **璁剧疆 鈫?Freecode**锛?   - 鑻?Freecode Desktop 宸茶繍琛屼笖宸茬櫥褰曪細鍗＄墖鏄剧ず銆屽凡杩炴帴 Freecode Desktop锛氳处鍙峰悕銆嶏紝骞跺垪鍑鸿嚜鍔ㄦ坊鍔犵殑妯″瀷銆?   - 鍚﹀垯鐐?**鍚姩 Freecode Desktop**锛屽湪妗岄潰绔獥鍙ｇ偣 Sign in 鐧诲綍锛涘崱鐗囦細鑷姩鍙樹负宸茶繛鎺ャ€?4. 鍥炲埌妯″瀷閫夋嫨鍣紝閫夋嫨鎻愪緵鍟?`Freecode` 涓嬬殑 `free` / `muse-ember` 鍗冲彲銆?
+### Host 閰嶇疆椤癸紙`config`锛?
+| 瀛楁 | 榛樿 | 璇存槑 |
 |---|---|---|
-| `gatewayPort` | `17890` | 本地网关端口；模型提供商的 baseURL 会指向它，建议固定 |
-| `gatewayHost` | `127.0.0.1` | 仅本机回环 |
-| `authBase` | `https://auth.freecode.sh` | OAuth 地址 |
-| `apiBase` | `https://api.freecode.sh` | 工作区/推理 API 地址 |
-| `displayName` | `Freecode` | 模型选择器里的提供商显示名 |
-| `providerId` | `freecode` | 路由键（`GenerateOptions.provider`） |
-| `contextWindow` | `200000` | 注册给 DSH 的模型上下文窗口 |
-| `maxTokens` | `32768` | 注册给 DSH 的最大输出 token |
-| `input` | `["text"]` | 注册的输入模态（确认模型支持图片后改为 `["text","image"]`） |
-| `registerProvider` | `true` | 是否注册到 DSH 模型选择器 |
-| `fallbackModels` | 5 个内置模型 | `funded-models` 为空时的兜底列表 |
+| `gatewayPort` | `17890` | 鎻掍欢鏈湴缃戝叧绔彛锛圖SH 鎻愪緵鍟嗘寚鍚戝畠锛?|
+| `gatewayHost` | `127.0.0.1` | 浠呭洖鐜?|
+| `displayName` | `Freecode` | 閫夋嫨鍣ㄩ噷鐨勬彁渚涘晢鍚嶇О |
+| `providerId` | `freecode` | 璺敱閿?|
+| `desktopConfigPath` | 鑷姩鍙戠幇 | 瑕嗙洊 Desktop 鐨?`opencode.json` 璺緞锛涜嚜鍔ㄥ€欓€夛細`$FREECODE_HOME/config/...`銆乣~/.freecode/native/desktop/config/opencode/opencode.json`銆乣%APPDATA%/freecode-desktop/config/...` |
+| `desktopHome` | 鏃?| 鍚姩 Desktop 鏃朵紶鐨?`FREECODE_HOME`锛堥殧绂诲畨瑁呯洰褰曟椂鐢級锛屼篃浼氬姞鍏ラ厤缃€欓€夎矾寰?|
+| `desktopExe` | 鑷姩鏌ユ壘 | Freecode Desktop 鍙墽琛屾枃浠惰矾寰勶紱榛樿鏌?`%LOCALAPPDATA%\Programs\freecode\freecode.exe`銆乣%LOCALAPPDATA%\freecode\freecode.exe`銆乣%ProgramFiles%\freecode\freecode.exe` |
+| `desktopArgs` | `["--no-sandbox","--disable-gpu"]` | 鍚姩 Desktop 鐨勫弬鏁帮紙鏈満浠?Administrator 杩愯鏃舵棤 sandbox 鎵嶄笉宕╋級 |
+| `desktopPollMs` | `4000` | 杞 Desktop 鐘舵€佺殑闂撮殧 |
+| `desktopProbeMs` | `2500` | relay 鎺㈡祴缁撴灉缂撳瓨鏃堕棿 |
+| `headlessFallback` | `true` | Desktop 涓嶅彲鐢ㄦ椂鏄惁閫€鍥炴棤澶?DPoP 鐩磋繛锛堝綋鍓嶄細琚笂娓?403 鎷掔粷锛?|
+| `contextWindow` / `maxTokens` / `input` | `200000` / `32768` / `["text"]` | Desktop 閰嶇疆鏈粰鍑虹殑妯″瀷瀛楁鐨勫厹搴曞€?|
 
-## 开发与测试
+鏈湴缃戝叧璁块棶瀵嗛挜锛氭瘡娆℃彃浠跺惎鍔ㄩ殢鏈虹敓鎴愬苟鍐欏叆 DSH 鍑嵁寮曠敤 `FREECODE_LOCAL_KEY`锛涙棤澶寸櫥褰曡褰曞瓨鍦?`dsh-freecode/account`銆?
+## 瀹炴祴楠岃瘉
+
+- `node --test`锛?*18 椤瑰叏閮ㄩ€氳繃**锛圖PoP銆佺櫥褰曠姸鎬佹満銆佺綉鍏炽€丠ost 鎻掍欢鎺ョ嚎銆丏esktop relay 瑙ｆ瀽涓庡叏閾捐矾 mock锛夈€?- 鐪熷疄 Desktop 瀹炴祴锛堣剼鏈?`freecode-research/live-plugin-test.mjs`锛夛細
+  - 鐢ㄦ彃浠?`apply()` 璇诲彇鏈満姝ｅ湪杩愯鐨?Freecode Desktop 閰嶇疆锛宍status` 杩斿洖 `desktop.connected=true`銆佽处鍙?`姣涙槑娆?<maominghuan0@gmail.com>`锛屾敞鍐岀殑鎻愪緵鍟嗗寘鍚?`free`銆乣muse-ember`锛坄input: [text,image]`銆乣contextWindow: 200000`銆乣maxTokens: 32768`锛夈€?  - 閫氳繃鎻掍欢缃戝叧 `POST /v1/messages`锛坢odel `free`锛宻tream锛夋敹鍒扮湡瀹?SSE锛歚message_start` 鈫?`content_block_delta` 脳3 鈫?`message_stop`锛屾鏂囥€?*1+1 绛変簬 2銆?*銆嶃€?- 鐪熷疄鐩磋繛 API 瀵圭収锛氳澶囩爜 token銆丳KCE token銆佸甫 `x-freecode-surface: desktop`銆乣x-freecode-desktop-funded-catalog`銆乣x-freecode-machine-identity`(strong)銆佸紩鎿庨鏍?conversation/account-turn/engine-prompt 澶淬€佸埛鏂板悗鐨?token锛屽叏閮ㄨ繑鍥?`403 desktop_client_required`銆傚洜姝ゆ闈㈢鏄繀闇€鐨勩€?
+## 寮€鍙?/ PoC
 
 ```bash
-node --test          # 15 个测试：DPoP、设备码登录状态机、本地网关、Host 插件完整接线
+node --test                                  # 18 涓祴璇?node scripts/poc.mjs login                   # 鏃犲ご璁惧鐮佺櫥褰曪紙璐﹀彿/妯″瀷鍙敤锛屾帹鐞嗕細琚?403锛?node scripts/poc.mjs status
+node scripts/poc.mjs infer --model free "鈥?  # 棰勬湡 403 desktop_client_required
 ```
 
-- `lib/dpop.mjs` — ES256 DPoP 密钥与证明 JWT（`htm/htu/iat/jti/ath`）。
-- `lib/freecode-client.mjs` — 无头 freecode 客户端：device code、token 轮询/刷新、get-session、funded-models、inference。
-- `lib/login-manager.mjs` — 登录状态机与 token 生命周期（可注入 transport，测试覆盖）。
-- `lib/gateway.mjs` — 本地 Anthropic Messages 网关（`/v1/messages`、`/v1/models`、SSE 透传）。
-- `index.js` — DSH Host 插件：凭据、路由、提供商注册、生命周期。
-- `client.js` — DSH Client 插件：`settings.section` 页签 `Freecode`。
-- `scripts/poc.mjs` — 真账号 PoC CLI。
-- `test/` — `mock-freecode.mjs` 模拟并校验 DPoP 的 freecode 服务，外加 5 个测试文件。
+鏂囦欢缁撴瀯锛?
+- `lib/desktop-relay.mjs` 鈥?Desktop 閰嶇疆鍙戠幇銆乺elay 鎺㈡祴銆佸紩鎿庤姹傚ご鐢熸垚銆丏esktop 鍙墽琛屾枃浠舵煡鎵俱€?- `lib/dpop.mjs` 鈥?ES256 DPoP 瀵嗛挜涓庤瘉鏄?JWT銆?- `lib/freecode-client.mjs` 鈥?鏃犲ご瀹㈡埛绔細璁惧鐮?PKCE/鍒锋柊銆乬et-session銆乫unded-models銆乮nference銆?- `lib/login-manager.mjs` 鈥?鏃犲ご鐧诲綍鐘舵€佹満銆?- `lib/gateway.mjs` 鈥?鏈湴 Anthropic Messages 缃戝叧锛坄/v1/messages`銆乣/v1/models`銆丼SE 閫忎紶锛夈€?- `lib/machine-identity.mjs` 鈥?澶嶅埢 Desktop 鐨?`x-freecode-machine-identity` 鎸囩汗澶淬€?- `index.js` / `client.js` 鈥?Host / Client 鎻掍欢銆?- `test/` 鈥?18 涓祴璇曪紱`test-support/mock-freecode.mjs` 涓哄甫 DPoP 鏍￠獙鐨?freecode mock銆?
+## 鍥炴粴涓庢竻鐞?
+- 鎻掍欢椤靛仠鐢?绉婚櫎 `dsh-freecode`锛涙垨浠?profile `cordis.patch.yml` 鍒犻櫎瀵瑰簲鏉＄洰銆?- 娓呴櫎鏈湴鍑嵁锛歚$DSH_HOME/.credentials.yaml` 涓垹闄?`FREECODE_LOCAL_KEY` 涓?`dsh-freecode/account`銆?- 鑻ョ敤鏈粨搴撶殑娴嬭瘯鐢?Desktop锛坄freecode-research/desktop-app` + `FREECODE_HOME=freecode-research/fc-home`锛夛細閫€鍑?`freecode.exe`锛屽垹闄よ繖涓や釜鐩綍銆?- 鍒犻櫎椤圭洰鐩綍 `D:\榛樿浠诲姟\dsh-freecode`銆?
+## 璇存槑
 
-## 已验证 / 待验证
-
-已验证（本仓库实测）：
-
-- `node --test`：15 项全部通过（DPoP 签名与校验、设备码轮询、刷新/失效处理、网关鉴权与 SSE 透传、提供商注册/替换/注销、启动时恢复会话）。
-- 用本仓库 `lib/freecode-client.mjs` 调用真实 `POST https://auth.freecode.sh/api/auth/device/code`，成功返回 `user_code` 与 `https://freecode.sh/activate?user_code=…`（`resource=https://api.freecode.sh`）。
-
-待验证（需要真实 freecode 账号完成一次授权，`scripts/poc.mjs login`）：
-
-- `freecode-cli` 设备码换到的 DPoP token 能否调用 `/api/workspace/inference/v1/messages`；服务端是否额外要求 `x-freecode-machine-identity`（当前插件只发送 `x-freecode-surface: desktop` 与 `x-freecode-installation`）、是否返回 `device_verification_required`。
-- 推理端对 `stream`、`tools`、thinking 的实际支持情况；模型真实上下文/输出上限与输入模态。
-- 安装进 DSH 后客户端卡片在 Desktop 壳中的实际显示与交互（本仓库测试用 fake ctx 验证了 Host 接线）。
-
-如果推理端点要求桌面硬件指纹，下一步是补 `x-freecode-machine-identity`（桌面端发送的是 base64url 的 `{v,f,q,c}` 机器指纹 JSON，并非 TPM 签名），或改用桌面端登录一次复用其凭据。
-
-## 回滚
-
-- 在插件页停用/移除 `dsh-freecode` 插件；或从 profile `cordis.patch.yml` 删除对应条目。
-- 清除登录信息：设置 → Freecode 点“退出登录”，或在 `$DSH_HOME/.credentials.yaml` 删除键 `dsh-freecode/account` 与 `FREECODE_LOCAL_KEY`。
-- 删除本地目录 `D:\默认任务\dsh-freecode`（含 `.freecode-poc.json`，如有）。
-
-## 安全说明
-
-- 登录走 freecode 官方设备码授权页，插件不接触你的 freecode 密码，也不读取浏览器 cookie。
-- refresh token 与 DPoP 私钥只存在 DSH 凭据存储（或 PoC 的 `.freecode-poc.json`）中；卷宗文件权限 600 且被 gitignore。
-- 本地网关只监听 `127.0.0.1`，并要求随机 `FREECODE_LOCAL_KEY`（仅 DSH 的 pi-ai 适配器从凭据存储取得）。
+- 鎻掍欢涓嶆帴瑙?freecode 瀵嗙爜锛涚櫥褰曞彂鐢熷湪瀹樻柟 Desktop 鐨勬祻瑙堝櫒鎺堟潈娴佺▼閲屻€?- 鎺ㄧ悊璇锋眰濮嬬粓缁忔湰鏈哄洖鐜綉鍏充笌 Desktop 鑷甫 relay锛涢搴︺€佸彲鐢ㄦā鍨嬬敱 freecode 璐﹀彿鍐冲畾銆?- freecode 鐨勬帴鍙ｄ笌闂ㄦ鍙兘鍙樺寲锛堟湰娆￠棬妲涘嵆涓烘湇鍔＄鏂板姞锛夛紱濡傛灉鏈潵鐩磋繛 API 閲嶆柊瀵圭敤鎴锋€佸紑鏀撅紝鍙湪 `index.js` 鐨?`forwardInference` 涓妸 `headlessFallback` 浣滀负涓昏矾寰勫惎鐢ㄣ€?

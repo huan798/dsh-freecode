@@ -1,16 +1,34 @@
 /**
  * dsh-freecode — Host plugin.
  *
- * 1. Device-code login to freecode with DPoP (no desktop app, no cookie copying).
- * 2. Runs a loopback Anthropic-Messages gateway that forwards to freecode's
- *    direct inference endpoint with DPoP auth.
- * 3. Registers the account's funded models with DSH's pi-ai provider registry.
- * 4. Exposes owner-only /freecode/ui/* routes for the settings page card.
+ * freecode's direct inference API now answers `403 desktop_client_required`
+ * to every non-Desktop client, even with a valid DPoP token, machine identity
+ * and engine-style headers. The supported path is the official freecode
+ * Desktop app, which runs a loopback relay. This plugin:
+ *
+ * 1. Discovers the signed-in Desktop relay (relayOrigin/relayKey/account/models)
+ *    from the Desktop engine's opencode.json config, or launches the Desktop
+ *    app on request.
+ * 2. Registers the funded models with DSH's pi-ai provider registry under a
+ *    custom provider ("freecode").
+ * 3. Runs a loopback Anthropic-Messages gateway that adds the engine-style
+ *    headers the Desktop relay requires and forwards to it. A headless
+ *    DPoP client remains as a fallback for account/models, but inference
+ *    through it is expected to be refused by freecode at the time of writing.
  */
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import { spawn } from 'node:child_process';
 import { createFreecodeClient, DEFAULT_CLIENT_VERSION, FreecodeError } from './lib/freecode-client.mjs';
 import { LoginManager } from './lib/login-manager.mjs';
 import { createGateway } from './lib/gateway.mjs';
+import {
+  desktopConfigCandidates,
+  findDesktopExecutable,
+  makeEngineHeaders,
+  probeDesktopRelay,
+  readDesktopRelay,
+} from './lib/desktop-relay.mjs';
 
 export const name = 'freecode';
 export const inject = ['piAiProviders', 'webServer', 'credentials'];
@@ -42,9 +60,20 @@ function normalizeModels(list) {
   for (const m of Array.isArray(list) ? list : []) {
     if (!m || typeof m.id !== 'string' || !m.id || seen.has(m.id)) continue;
     seen.add(m.id);
-    out.push({ id: m.id, label: typeof m.label === 'string' && m.label ? m.label : m.id });
+    const item = { id: m.id, label: typeof m.label === 'string' && m.label ? m.label : m.id };
+    if (Number.isInteger(m.contextWindow) && m.contextWindow > 0) item.contextWindow = m.contextWindow;
+    if (Number.isInteger(m.maxTokens) && m.maxTokens > 0) item.maxTokens = m.maxTokens;
+    if (Array.isArray(m.input) && m.input.length) {
+      const input = m.input.filter((x) => x === 'text' || x === 'image');
+      if (input.length) item.input = input;
+    }
+    out.push(item);
   }
   return out;
+}
+
+function modelsFingerprint(list) {
+  return JSON.stringify(list.map((m) => [m.id, m.label, m.contextWindow ?? null, m.maxTokens ?? null, m.input ?? null]));
 }
 
 export function apply(ctx, config = {}) {
@@ -61,6 +90,13 @@ export function apply(ctx, config = {}) {
     providerId: config.providerId || 'freecode',
     registerProvider: config.registerProvider !== false,
     fallbackModels: Array.isArray(config.fallbackModels) && config.fallbackModels.length ? config.fallbackModels : FALLBACK_MODELS,
+    desktopConfigPath: config.desktopConfigPath,
+    desktopExe: config.desktopExe,
+    desktopHome: config.desktopHome,
+    desktopArgs: Array.isArray(config.desktopArgs) ? config.desktopArgs : ['--no-sandbox', '--disable-gpu'],
+    desktopPollMs: Math.max(1500, Number(config.desktopPollMs ?? 4000)),
+    desktopProbeMs: Math.max(500, Number(config.desktopProbeMs ?? 2500)),
+    headlessFallback: config.headlessFallback !== false,
   };
 
   const logger = {
@@ -90,7 +126,7 @@ export function apply(ctx, config = {}) {
     .then(() => ctx.credentials.set(LOCAL_KEY_REF, localKey))
     .catch((e) => logger.warn('freecode: could not store local gateway key:', e?.message || e));
 
-  // ---- client + login manager -------------------------------------------
+  // ---- headless client + login manager (fallback) -----------------------
   const client = createFreecodeClient({
     authBase: cfg.authBase,
     apiBase: cfg.apiBase,
@@ -100,6 +136,7 @@ export function apply(ctx, config = {}) {
   let providerHandle = null;
   let registeredModels = [];
   let modelChain = Promise.resolve();
+  let lastModelsFingerprint = '';
 
   function disposeProvider() {
     if (!providerHandle) return;
@@ -114,7 +151,7 @@ export function apply(ctx, config = {}) {
   }
 
   function applyModels(models) {
-    const list = normalizeModels(models && models.length ? models : cfg.fallbackModels);
+    const list = normalizeModels(models);
     modelChain = modelChain
       .then(async () => {
         if (!cfg.registerProvider) return;
@@ -131,9 +168,9 @@ export function apply(ctx, config = {}) {
           models: list.map((m) => ({
             id: m.id,
             name: m.label,
-            contextWindow: cfg.contextWindow,
-            maxTokens: cfg.maxTokens,
-            input: cfg.input,
+            contextWindow: m.contextWindow ?? cfg.contextWindow,
+            maxTokens: m.maxTokens ?? cfg.maxTokens,
+            input: m.input ?? cfg.input,
           })),
         };
         if (providerHandle) {
@@ -151,16 +188,77 @@ export function apply(ctx, config = {}) {
   const manager = new LoginManager({
     client,
     store,
-    onModels: (models) => void applyModels(models),
-    onSignedOut: () => {
-      modelChain = modelChain.then(() => disposeProvider());
-    },
+    onModels: () => void syncEffectiveModels(),
+    onSignedOut: () => void syncEffectiveModels(),
     onChange: () => {},
     logger,
   });
 
-  // ---- gateway -----------------------------------------------------------
-  async function forwardInference(body, { signal, headers }) {
+  // ---- desktop relay discovery ------------------------------------------
+  let desktopState = { connected: false, info: null, checkedAt: 0 };
+  let effectiveSource = 'none';
+
+  function desktopConfigPaths() {
+    const extra = [];
+    if (cfg.desktopHome) extra.push(`${cfg.desktopHome.replace(/[\\/]+$/, '')}/config/opencode/opencode.json`);
+    if (cfg.desktopConfigPath) return [].concat(cfg.desktopConfigPath);
+    return desktopConfigCandidates({ extra });
+  }
+
+  async function refreshDesktop({ force = false } = {}) {
+    const now = Date.now();
+    if (!force && desktopState.checkedAt && now - desktopState.checkedAt < cfg.desktopProbeMs) return desktopState;
+    const info = readDesktopRelay({ configPath: desktopConfigPaths() });
+    let connected = false;
+    if (info) connected = await probeDesktopRelay(info);
+    desktopState = { connected, info: connected ? info : null, checkedAt: Date.now() };
+    return desktopState;
+  }
+
+  async function syncEffectiveModels({ forceDesktop = false } = {}) {
+    const ds = await refreshDesktop({ force: forceDesktop });
+    let list = [];
+    let source = 'none';
+    if (ds.connected && ds.info) {
+      list = ds.info.models.length ? ds.info.models : cfg.fallbackModels;
+      source = 'desktop';
+    } else if (manager.status === 'signed_in' && manager.models.length) {
+      list = manager.models;
+      source = 'account';
+    }
+    const normalized = normalizeModels(list);
+    const fp = `${source}|${modelsFingerprint(normalized)}`;
+    effectiveSource = source;
+    if (fp !== lastModelsFingerprint) {
+      lastModelsFingerprint = fp;
+      await applyModels(normalized);
+    }
+    return { source, models: normalized };
+  }
+
+  function desktopInfoForUi(ds) {
+    return {
+      connected: !!ds.connected,
+      account: ds.info?.account || null,
+      relayOrigin: ds.info?.relayOrigin || null,
+      models: ds.info?.models || [],
+      configSource: ds.info?.source || null,
+    };
+  }
+
+  // ---- gateway forwarder -------------------------------------------------
+  async function forwardToDesktopRelay(info, body, { signal }) {
+    const url = `${info.relayOrigin}/v1/messages`;
+    const headers = {
+      'content-type': 'application/json',
+      accept: body?.stream === true ? 'text/event-stream' : 'application/json',
+      'x-api-key': info.relayKey,
+      ...makeEngineHeaders(body?.model),
+    };
+    return fetch(url, { method: 'POST', headers, body: JSON.stringify(body), signal });
+  }
+
+  async function forwardHeadless(body, { signal, headers }) {
     const attempt = async () => {
       const auth = await manager.getInferenceAuth();
       return client.inferenceRequest(auth, body, { signal, headers });
@@ -184,6 +282,27 @@ export function apply(ctx, config = {}) {
     return response;
   }
 
+  async function forwardInference(body, { signal, headers }) {
+    let ds = await refreshDesktop();
+    if (ds.connected && ds.info) {
+      try {
+        const response = await forwardToDesktopRelay(ds.info, body, { signal });
+        if (response.status !== 401) return response;
+        try {
+          await response.body?.cancel?.();
+        } catch {}
+      } catch (e) {
+        if (signal?.aborted) throw e;
+      }
+      ds = await refreshDesktop({ force: true });
+      if (ds.connected && ds.info) return forwardToDesktopRelay(ds.info, body, { signal });
+    }
+    if (!cfg.headlessFallback) {
+      throw new FreecodeError('desktop_not_connected', '未检测到已登录的 Freecode Desktop，请先启动并登录桌面端', 503);
+    }
+    return forwardHeadless(body, { signal, headers });
+  }
+
   const gateway = createGateway({
     host: cfg.gatewayHost,
     port: cfg.gatewayPort,
@@ -203,21 +322,70 @@ export function apply(ctx, config = {}) {
     }
   })();
 
+  // ---- desktop app launch ------------------------------------------------
+  function launchDesktop() {
+    const exe = findDesktopExecutable({ configured: cfg.desktopExe, extra: cfg.desktopExeCandidates });
+    if (!exe) {
+      return { launched: false, exe: null, error: { code: 'desktop_not_found', message: '找不到 Freecode Desktop，可在插件配置里设置 desktopExe' } };
+    }
+    const env = { ...process.env };
+    delete env.ELECTRON_RUN_AS_NODE;
+    delete env.NODE_OPTIONS;
+    if (cfg.desktopHome) env.FREECODE_HOME = cfg.desktopHome;
+    try {
+      const child = spawn(exe, cfg.desktopArgs, { env, detached: true, stdio: 'ignore', windowsHide: false });
+      child.unref();
+      return { launched: true, exe, error: null };
+    } catch (e) {
+      return { launched: false, exe, error: { code: 'desktop_launch_failed', message: e?.message || String(e) } };
+    }
+  }
+
   // ---- owner-only control routes ----------------------------------------
+  async function statusPayload({ forceDesktop = false } = {}) {
+    await gatewayReady;
+    const ds = await refreshDesktop({ force: forceDesktop });
+    const eff = await syncEffectiveModels({ forceDesktop });
+    const exe = findDesktopExecutable({ configured: cfg.desktopExe, extra: cfg.desktopExeCandidates });
+    return {
+      ...manager.snapshot(),
+      models: eff.models,
+      modelsSource: eff.source,
+      providerId: cfg.providerId,
+      gatewayUrl: gatewayStarted ? `${gateway.url}/v1` : null,
+      desktop: desktopInfoForUi(ds),
+      desktopExe: exe,
+      desktopArgs: cfg.desktopArgs,
+    };
+  }
+
   const routes = [
-    ['/freecode/ui/status', 'GET', async () => {
-      await gatewayReady;
-      return { ...manager.snapshot(), providerId: cfg.providerId, gatewayUrl: gatewayStarted ? `${gateway.url}/v1` : null };
+    ['/freecode/ui/status', 'GET', async () => statusPayload()],
+    ['/freecode/ui/sync', 'POST', async () => {
+      await refreshDesktop({ force: true });
+      if (manager.status === 'signed_in') {
+        try {
+          await manager.sync();
+        } catch (e) {
+          logger.warn('freecode: headless sync failed:', e?.message || e);
+        }
+      }
+      return statusPayload({ forceDesktop: true });
     }],
-    ['/freecode/ui/login/start', 'POST', async () => ({ ...(await manager.startLogin()) })],
+    ['/freecode/ui/desktop/launch', 'POST', async () => {
+      const ds = await refreshDesktop({ force: true });
+      if (ds.connected) return { launched: false, alreadyConnected: true, ...(await statusPayload()) };
+      const result = launchDesktop();
+      return { ...result, ...(await statusPayload({ forceDesktop: true })) };
+    }],
+    ['/freecode/ui/login/start', 'POST', async () => ({ ...(await manager.startLogin()), desktop: desktopInfoForUi(await refreshDesktop()) })],
     ['/freecode/ui/login/cancel', 'POST', async () => {
       manager.cancelLogin();
-      return { ...manager.snapshot() };
+      return { ...manager.snapshot(), desktop: desktopInfoForUi(await refreshDesktop()) };
     }],
-    ['/freecode/ui/sync', 'POST', async () => ({ ...(await manager.sync()) })],
     ['/freecode/ui/logout', 'POST', async () => {
       await manager.logout();
-      return { ...manager.snapshot() };
+      return statusPayload({ forceDesktop: true });
     }],
   ];
 
@@ -255,9 +423,11 @@ export function apply(ctx, config = {}) {
 
   // ---- lifecycle ---------------------------------------------------------
   let disposed = false;
+  let desktopTimer = null;
   ctx.effect(
     () => () => {
       disposed = true;
+      if (desktopTimer) clearInterval(desktopTimer);
       manager.dispose();
       modelChain = modelChain.then(() => disposeProvider());
       void gateway.close().catch(() => {});
@@ -269,10 +439,16 @@ export function apply(ctx, config = {}) {
   void (async () => {
     await gatewayReady;
     if (!gatewayStarted || disposed) return;
+    await syncEffectiveModels({ forceDesktop: true });
     try {
       await manager.init();
     } catch (e) {
       logger.warn('freecode: session restore failed:', e?.message || e);
     }
+    if (disposed) return;
+    desktopTimer = setInterval(() => {
+      void syncEffectiveModels().catch(() => {});
+    }, cfg.desktopPollMs);
+    desktopTimer.unref?.();
   })();
 }

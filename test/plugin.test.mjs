@@ -1,9 +1,12 @@
-import { test } from 'node:test';
+﻿import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import os from 'node:os';
+import path from 'node:path';
 import { startMockFreecode } from '../test-support/mock-freecode.mjs';
 import { apply } from '../index.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const NO_DESKTOP_CONFIG = path.join(os.tmpdir(), 'dsh-freecode-no-desktop-config.json');
 
 function makeCtx() {
   const creds = new Map();
@@ -102,12 +105,12 @@ function callRoute(routes, path, method = 'GET', peer = { principal: { kind: 'ow
 test('Host plugin: UI routes -> login -> provider registration -> gateway inference -> sync -> logout', async () => {
   const mock = await startMockFreecode({ pendingPolls: 1 });
   const t = makeCtx();
-  apply(t.ctx, { gatewayPort: 0, authBase: mock.base, apiBase: mock.base });
+  apply(t.ctx, { gatewayPort: 0, authBase: mock.base, apiBase: mock.base, desktopConfigPath: NO_DESKTOP_CONFIG });
   try {
     // Wait for routes + gateway.
     let status = null;
     for (let i = 0; i < 100; i++) {
-      if (t.routes.size === 5) {
+      if (t.routes.size === 6) {
         status = await callRoute(t.routes, '/freecode/ui/status', 'GET');
         if (status.body?.gatewayUrl && !status.body.gatewayUrl.includes(':0/')) break;
       }
@@ -231,10 +234,10 @@ test('Host plugin restores a saved session on startup without the UI', async () 
   const mock = await startMockFreecode();
   // Pre-seed credentials via a first fake ctx, then reuse the fake credential maps.
   const t = makeCtx();
-  apply(t.ctx, { gatewayPort: 0, authBase: mock.base, apiBase: mock.base });
+  apply(t.ctx, { gatewayPort: 0, authBase: mock.base, apiBase: mock.base, desktopConfigPath: NO_DESKTOP_CONFIG });
   try {
     for (let i = 0; i < 100; i++) {
-      const s = t.routes.size === 5 ? await callRoute(t.routes, '/freecode/ui/status', 'GET') : null;
+      const s = t.routes.size === 6 ? await callRoute(t.routes, '/freecode/ui/status', 'GET') : null;
       if (s?.body?.gatewayUrl && !s.body.gatewayUrl.includes(':0/')) break;
       await sleep(25);
     }
@@ -250,7 +253,7 @@ test('Host plugin restores a saved session on startup without the UI', async () 
     // Restart: fresh ctx sharing the same credential records, but no UI actions.
     const t2 = makeCtx();
     for (const [k, v] of t.records) t2.records.set(k, v);
-    apply(t2.ctx, { gatewayPort: 0, authBase: mock.base, apiBase: mock.base });
+    apply(t2.ctx, { gatewayPort: 0, authBase: mock.base, apiBase: mock.base, desktopConfigPath: NO_DESKTOP_CONFIG });
     let restored = null;
     for (let i = 0; i < 200; i++) {
       restored = t2.providerEvents.find((e) => e.type === 'register');
