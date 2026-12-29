@@ -1,0 +1,4 @@
+node_modules/
+.freecode-poc.json
+.env
+*.log

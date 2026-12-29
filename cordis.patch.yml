@@ -1,0 +1,4 @@
+- insert:
+    - id: dsh-freecode
+      name: dsh-freecode
+      config: {}
