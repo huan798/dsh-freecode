@@ -100,6 +100,7 @@ test('POST /v1/messages streams SSE through to freecode inference with DPoP + de
     assert.equal(sent.headers['x-freecode-surface'], 'desktop');
     assert.equal(sent.headers['x-freecode-installation'], installationId);
     assert.equal(sent.headers['accept-encoding'], 'identity');
+    assert.equal(sent.headers['x-freecode-ember-fallback-v1'], '1');
     // Headless direct inference requires the engine-shaped conversation
     // headers plus the utility-model-request flag (live upstream gate).
     assert.equal(sent.headers['x-freecode-utility-model-request'], '1');
@@ -132,6 +133,7 @@ test('non-stream response is passed through unchanged; already-prefixed models a
     assert.equal(json.type, 'message');
     assert.match(json.content[0].text, /Hello from mock freecode/);
     assert.equal(mock.state.inferenceRequests[0].body.model, 'freecode/free');
+    assert.equal(mock.state.inferenceRequests[0].headers['x-freecode-ember-fallback-v1'], undefined);
   } finally {
     await gateway.close();
     manager.dispose();

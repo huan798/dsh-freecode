@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Freecode",
-    "description": "Signs in to a freecode account inside DSH, reads the account's funded models, registers them as the DSH provider \"freecode\", and forwards inference through a local gateway directly to freecode's inference API. No Freecode Desktop app is required; a signed-in Desktop is used as a fallback when present.",
+    "description": "Signs in to a freecode account inside DSH, reads the account's funded models (DeepSeek 4.1 Flash 12-14, Muse Ember 1.1), registers them as the DSH provider \"freecode\", and forwards inference through a local gateway directly to freecode's inference API. No Freecode Desktop app is required; a signed-in Desktop is used as a fallback when present.",
     "detail": "docs/DETAIL.md"
   }
 }

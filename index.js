@@ -281,12 +281,12 @@ export function apply(ctx, config = {}) {
       }
       response = await attempt();
     }
-    if (response.status === 429) {
+    for (let retryCount = 0; response.status === 429 && retryCount < 2; retryCount++) {
       let waitMs = 5000;
       try {
         const parsed = JSON.parse(await response.clone().text());
         const retry = Number(parsed?.retry_after_seconds);
-        if (Number.isFinite(retry) && retry > 0) waitMs = Math.min(retry * 1000, 15000);
+        if (Number.isFinite(retry) && retry > 0) waitMs = Math.min(retry * 1000, 30000);
       } catch {}
       try {
         await response.body?.cancel?.();

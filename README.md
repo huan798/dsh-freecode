@@ -25,8 +25,8 @@ DSH Client 插件 (client.js)                DSH Host 插件 (index.js)
 ```
 
 1. **登录**：**设置 → Freecode → 登录 Freecode** 发起设备码流程（`POST /api/auth/device/code`，client `freecode-cli`，scope 含 `freecode:inference`），浏览器打开授权页确认后插件轮询 `/api/auth/oauth2/token` 拿到 DPoP 绑定的 access/refresh token，存入 DSH 凭据 `dsh-freecode/account`（只存 refresh token 与 DPoP 私钥）。
-2. **账号与模型**：`GET /api/auth/get-session` 拿账号资料，`GET /api/workspace/funded-models?launches=1` 拿免费模型列表（无头账号实测返回 `free`，即 `DeepSeek 4.1 Flash 12-14`；`muse-ember` 只在 Desktop 目录里提供，无头返回 `unsupported_model_route`）。模型注册为 DSH 提供商 `freecode`，出现在模型选择器里。
-3. **转发推理**：DSH 的 pi-ai 适配器把 Anthropic Messages 请求发到本机网关（`FREECODE_LOCAL_KEY` 鉴权）；网关转发到 `api.freecode.sh`，每个请求生成新的引擎风格会话头（`ses_freecode_chat_<32hex>`、`msg_<uuid>` 的 engine-prompt、account-turn、`x-freecode-utility-model-request: 1`、`opencode/...` UA），附带 DPoP 证明与机器指纹。SSE 原样流回 DSH。遇到 429 按 `retry_after_seconds` 重试一次（最多 15 秒）。
+2. **账号与模型**：`GET /api/auth/get-session` 拿账号资料，`GET /api/workspace/funded-models?launches=1` 拿免费模型列表；该请求带上 `x-freecode-ember-fallback-v1: 1`（Desktop 运行时 `wR` 对 funded-models 加的 ember 能力头）后返回 `free`（DeepSeek 4.1 Flash 12-14）与 `muse-ember`（Muse Ember 1.1），不带时只有 `free`。模型注册为 DSH 提供商 `freecode`，出现在模型选择器里。
+3. **转发推理**：DSH 的 pi-ai 适配器把 Anthropic Messages 请求发到本机网关（`FREECODE_LOCAL_KEY` 鉴权）；网关转发到 `api.freecode.sh`，每个请求生成新的引擎风格会话头（`ses_freecode_chat_<32hex>`、`msg_<uuid>` 的 engine-prompt、account-turn、`x-freecode-utility-model-request: 1`、`opencode/...` UA），附带 DPoP 证明与机器指纹；`muse-ember` 请求另带 `x-freecode-ember-fallback-v1: 1` 与 `x-freecode-ember-turn-id: msg_<uuid>`。SSE 原样流回 DSH。遇到 429 按 `retry_after_seconds` 重试（最多 2 次，单次最多等 30 秒）。
 4. **可选 Desktop 备用**：如果本机正在运行已登录的 Freecode Desktop，插件仍能发现它的本地 relay（`opencode.json` 的 `relayOrigin`/`relayKey`/模型），在直连返回 `desktop_client_required` 时作为备用通道；无头已登录时账号模型优先，不会依赖 Desktop。
 
 ## 安装到 DSH
@@ -64,8 +64,8 @@ DSH Client 插件 (client.js)                DSH Host 插件 (index.js)
   - 仅加引擎会话头 → `403 desktop_client_required`。
   - 引擎会话头 + `x-freecode-inference-progress: 1` → `403`。
   - **引擎会话头 + `x-freecode-utility-model-request: 1` → `200`**（非流式与流式均通过；流式正文「1+1 等于 2。」；等待 10 分钟后再测仍 `200`）。
-  - `muse-ember` 无头请求 → `403 unsupported_model_route`（"This model is not available on your account"）；无头 `funded-models` 只返回 `free`。
-  - 连续轰炸会触发 `429 model_rate_limited`（带 `retry_after_seconds`），插件网关会等待后重试一次。
+  - `muse-ember`：不带 ember 能力头时 `funded-models` 只返回 `free`、推理返回 `403 unsupported_model_route`；带上 `x-freecode-ember-fallback-v1: 1` 后 `funded-models` 返回 `free` + `muse-ember`（`defaultModel: muse-ember`），推理请求另带 `x-freecode-ember-turn-id` 与 utility 头 → `200 text/event-stream`，响应头 `x-freecode-funded-model: muse-ember`，正文「缪斯就绪」（响应体 `model` 字段显示 `free`，属上游标注）。
+  - 连续轰炸会触发 `429 model_rate_limited`（带 `retry_after_seconds`，实测出现 5s / 17s），插件网关会等待后重试（最多 2 次，单次最多 30 秒）。
 
 ## 开发 / PoC
 
@@ -96,5 +96,5 @@ node scripts/poc.mjs infer --model free "…"  # 直接推理（已带引擎头 
 ## 说明
 
 - 插件不接触 freecode 密码；登录发生在官方 freecode.sh 的设备码授权页。
-- 推理请求经本机回环网关直连 freecode；额度、可用模型、限速由 freecode 账号决定。无头可用的模型只有账号 funded-models 返回的那些（当前为 `free`）。
+- 推理请求经本机回环网关直连 freecode；额度、可用模型、限速由 freecode 账号决定。无头账号当前可用模型为 `free` 与 `muse-ember`（后者需 ember 能力头，插件已自动附带）。
 - 接口与门槛由 freecode 服务端控制，可能随时变化；若未来 `x-freecode-utility-model-request` 不再被接受，插件会自动尝试本机已登录的 Desktop relay（若存在），否则把上游错误原样返回 DSH。

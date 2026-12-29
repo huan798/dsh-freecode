@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Freecode",
-    "description": "在 DSH 内登录 freecode 账号，读取账号可用的免费模型，注册为 DSH 模型提供商 freecode，并经本机网关直连 freecode 推理接口；无需安装或运行 Freecode Desktop，检测到已登录的桌面端时可作为备用通道。",
+    "description": "在 DSH 内登录 freecode 账号，读取账号可用的免费模型（DeepSeek 4.1 Flash 12-14、Muse Ember 1.1），注册为 DSH 模型提供商 freecode，并经本机网关直连 freecode 推理接口；无需安装或运行 Freecode Desktop，检测到已登录的桌面端时可作为备用通道。",
     "detail": "docs/DETAIL.md"
   }
 }

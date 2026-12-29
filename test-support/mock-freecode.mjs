@@ -172,7 +172,10 @@ export async function startMockFreecode({ pendingPolls = 1, slowDownOn = -1 } = 
 
     if (req.method === 'GET' && path === '/api/workspace/funded-models') {
       if (!requireApiAuth(req, res, path)) return;
-      return json(res, 200, { models: state.models, defaultModel: state.defaultModel });
+      // Live upstream only lists muse-ember when the ember capability header
+      // is present; mirror that gate so the client is exercised.
+      const models = state.models.filter((m) => m.id !== 'muse-ember' || req.headers['x-freecode-ember-fallback-v1'] === '1');
+      return json(res, 200, { models, defaultModel: state.defaultModel });
     }
 
     if (req.method === 'POST' && path === '/api/workspace/inference/v1/messages') {
@@ -205,6 +208,13 @@ export async function startMockFreecode({ pendingPolls = 1, slowDownOn = -1 } = 
         body = JSON.parse(raw);
       } catch {
         return json(res, 400, { error: 'invalid_request', message: 'invalid json' });
+      }
+      if (String(body.model || '').includes('muse-ember') && req.headers['x-freecode-ember-fallback-v1'] !== '1') {
+        return json(res, 403, {
+          type: 'error',
+          error: { type: 'api_error', message: 'This model is not available on your account. Choose another model.' },
+          code: 'unsupported_model_route',
+        });
       }
       state.inferenceRequests.push({ headers: req.headers, body });
 

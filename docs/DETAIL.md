@@ -5,7 +5,7 @@
 ## 使用
 
 1. 在 DSH 的 **设置 → Freecode** 点 **登录 Freecode**，浏览器打开 freecode.sh 授权页，确认设备码。
-2. 卡片显示「已登录：账号名」与已添加的模型（当前无头账号为 `free` / `DeepSeek 4.1 Flash 12-14`）。
+2. 卡片显示「已登录：账号名」与已添加的模型（当前无头账号为 `free` / `DeepSeek 4.1 Flash 12-14` 与 `muse-ember` / `Muse Ember 1.1`）。
 3. 在 DSH 模型选择器选择提供商 **Freecode** 下的模型即可对话。点 **同步模型** 可手动刷新；**退出登录** 会撤回提供商并吊销 refresh token。
 4. 登录状态保存在 DSH 凭据 `dsh-freecode/account`，重启 DSH 后自动恢复。
 
@@ -32,8 +32,8 @@
 
 限制：
 
-- 无头账号的 `funded-models` 只返回 `free`（DeepSeek 4.1 Flash 12-14）；`muse-ember` 请求返回 `403 unsupported_model_route`（"This model is not available on your account"），它只在 Desktop 的 funded 目录里提供。
-- 请求过快会收到 `429 model_rate_limited`（带 `retry_after_seconds`）；网关会按该值等待后重试一次（最多 15 秒）。
+- **Muse Ember 1.1（`muse-ember`）**：Desktop 运行时对 `GET /api/workspace/funded-models` 附加请求头 `x-freecode-ember-fallback-v1: 1`，对 `muse-ember` 的推理请求附加 `x-freecode-ember-fallback-v1: 1` 与 `x-freecode-ember-turn-id: msg_<uuid>`。插件按同样方式附带后：`funded-models` 返回 `free` + `muse-ember`（`defaultModel: muse-ember`）；推理返回 `200`，响应头 `x-freecode-funded-model: muse-ember`，流式正文正常（响应体 `model` 字段显示 `free`，属上游标注）。不带该头时 `muse-ember` 返回 `403 unsupported_model_route`，列表里也只有 `free`。
+- 请求过快会收到 `429 model_rate_limited`（带 `retry_after_seconds`，实测 5s / 17s）；网关会按该值等待后重试（最多 2 次，单次最多 30 秒）。
 - 上游可能随时调整门槛；若直连返回 `desktop_client_required`，插件会自动回退到本机已登录的 Desktop relay（若存在）。
 
 ## 行为与限制
@@ -53,4 +53,4 @@
 | 推理报 `403 desktop_client_required` | 说明请求缺少引擎头/utility 标志或上游门槛变化；确认插件为最新版本，日志看 `freecode:` 输出 |
 | 推理报 `429 model_rate_limited` | 请求过快；网关会自动按 `retry_after_seconds` 重试一次，仍失败稍后再试 |
 | 模型选择器里没有 Freecode | 查看日志 `freecode: registered N model(s)` 与 `gateway listening`；确认端口 17890 未被占用 |
-| 想用 `muse-ember` | 需要本机运行已登录的 Freecode Desktop，插件会自动把它作为备用目录模型加入 |
+| 模型列表里没有 `muse-ember` | 点「同步模型」；插件已对 funded-models 附带 `x-freecode-ember-fallback-v1: 1`，若上游目录变化以返回为准 |
