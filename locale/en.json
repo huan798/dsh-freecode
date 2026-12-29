@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Freecode",
-    "description": "Sign in to freecode with a browser device code and add the account's funded models to DSH as a custom provider. Models are served through a loopback Anthropic-Messages gateway that forwards to freecode's direct inference endpoint.",
+    "description": "Detects a signed-in Freecode Desktop, reads the account's funded models (free, muse-ember, ...), registers them as the DSH provider \"freecode\", and forwards inference through a local gateway to the Desktop relay.",
     "detail": "docs/DETAIL.md"
   }
 }
